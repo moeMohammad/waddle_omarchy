@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+mupdf_dir="${WADDLE_MUPDF_DIR:-$root/third_party/mupdf}"
+
+if [[ ! -f "$mupdf_dir/build/release/libmupdf.a" ]]; then
+  if [[ -n ${WADDLE_MUPDF_DIR:-} ]]; then
+    echo "MuPDF library not found in WADDLE_MUPDF_DIR=$mupdf_dir" >&2
+    exit 1
+  fi
+  "$root/packaging/build-mupdf.sh"
+fi
+
+cmake_args=(-S "$root" -B "$root/build" -DCMAKE_BUILD_TYPE=RelWithDebInfo)
+if [[ -n ${WADDLE_MUPDF_DIR:-} ]]; then
+  cmake_args+=("-DWADDLE_MUPDF_DIR=$mupdf_dir")
+fi
+
+cmake "${cmake_args[@]}" >/dev/null
+cmake --build "$root/build" -j"$(nproc)"

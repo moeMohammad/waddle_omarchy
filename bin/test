@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+
+# Arguments go to ctest, so `./bin/test -V` shows every Qt test function as it runs.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+"$root/bin/build"
+
+test_home="$(mktemp -d "${TMPDIR:-/tmp}/waddle-test-home.XXXXXX")"
+trap 'rm -rf "$test_home"' EXIT
+mkdir -p "$test_home/.config" "$test_home/run"
+chmod 700 "$test_home/run"
+
+HOME="$test_home" XDG_CONFIG_HOME="$test_home/.config" XDG_RUNTIME_DIR="$test_home/run" \
+  QT_QPA_PLATFORM=offscreen QT_QPA_PLATFORMTHEME= \
+  ctest --test-dir "$root/build" --output-on-failure --no-tests=error "$@"

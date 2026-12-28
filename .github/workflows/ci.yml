@@ -40,17 +40,14 @@ jobs:
           key: mupdf-${{ hashFiles('mupdf-version.txt', 'packaging/build-mupdf.sh') }}-arch
 
       - name: Build
-        run: |
-          ./packaging/build-mupdf.sh
-          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          cmake --build build -j"$(nproc)"
+        run: ./bin/build
 
       # Not as root, who can write to read-only files.
       - name: Test
         run: |
           useradd --create-home tester
           chown -R tester build
-          runuser -u tester -- env HOME=/home/tester ctest --test-dir build --output-on-failure
+          runuser -u tester -- env HOME=/home/tester ./bin/test
 
       - name: Check the desktop entry
         run: |
