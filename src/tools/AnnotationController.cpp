@@ -1,5 +1,6 @@
 #include "AnnotationController.h"
 
+#include "omarchy/Theme.h"
 #include "view/DocumentView.h"
 
 #include <QApplication>
@@ -65,7 +66,7 @@ bool AnnotationController::editTextDialog(const QString& title, QString* text, b
     dlg.setWindowTitle(title);
     auto* layout = new QVBoxLayout(&dlg);
     auto* edit = new QPlainTextEdit(*text, &dlg);
-    edit->setMinimumSize(360, 180);
+    edit->setMinimumSize(look().px(360), look().px(180));
     layout->addWidget(edit);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dlg);
     QPushButton* delButton = nullptr;
@@ -137,6 +138,7 @@ void AnnotationController::endTextBox()
     QPalette pal = ed->palette();
     pal.setColor(QPalette::Base, QColor(255, 255, 255, 230));
     pal.setColor(QPalette::Text, ToolOptions::instance().color(ToolMode::FreeText));
+    pal.setColor(QPalette::PlaceholderText, QColor(90, 90, 90));
     ed->setPalette(pal);
     ed->setPlaceholderText(tr("Type, then click outside or press Ctrl+Enter"));
     ed->installEventFilter(this);

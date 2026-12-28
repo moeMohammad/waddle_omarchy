@@ -49,9 +49,14 @@ signals:
     void annotationDeleteRequested(int page, int index);
     void exportAnnotationsRequested();
 
+protected:
+    void changeEvent(QEvent* e) override;
+
 private:
+    void scaleUi();
+
     std::shared_ptr<Document> m_doc;
-    QListView* m_thumbs;
+    QListView* m_thumbs = nullptr;
     ThumbnailModel* m_thumbModel;
     QTreeView* m_outline;
     QStandardItemModel* m_outlineModel;

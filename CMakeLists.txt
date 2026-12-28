@@ -42,15 +42,16 @@ add_library(waddle_core STATIC
 )
 target_include_directories(waddle_core PUBLIC src)
 target_link_libraries(waddle_core PUBLIC Qt6::Widgets Qt6::Network Qt6::DBus Qt6::PrintSupport)
+target_compile_options(waddle_core PUBLIC -Wall -Wextra)
 target_compile_definitions(waddle_core PUBLIC
   WADDLE_VERSION="${PROJECT_VERSION}"
   WADDLE_APP_ID="${WADDLE_APP_ID}")
 
-target_include_directories(waddle_core PUBLIC "${WADDLE_MUPDF_DIR}/include")
+target_include_directories(waddle_core SYSTEM PUBLIC "${WADDLE_MUPDF_DIR}/include")
 target_link_libraries(waddle_core PUBLIC
   "${WADDLE_MUPDF_DIR}/build/release/libmupdf.a"
   "${WADDLE_MUPDF_DIR}/build/release/libmupdf-third.a"
-  m)
+  m ${CMAKE_DL_LIBS})
 
 add_executable(waddle src/main.cpp)
 target_link_libraries(waddle PRIVATE waddle_core)
@@ -80,3 +81,4 @@ install(TARGETS waddle RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES ${CMAKE_BINARY_DIR}/${WADDLE_APP_ID}.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES data/${WADDLE_APP_ID}.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(DIRECTORY data/icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
+install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/waddle)

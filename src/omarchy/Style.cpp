@@ -4,8 +4,12 @@
 #include "omarchy/Theme.h"
 
 #include <QDialogButtonBox>
+#include <QDir>
+#include <QMenu>
 #include <QPainter>
 #include <QStyleOption>
+
+#include <algorithm>
 
 namespace {
 const char* messageIcon(QStyle::StandardPixmap pixmap)
@@ -21,6 +25,17 @@ const char* messageIcon(QStyle::StandardPixmap pixmap)
 }
 
 OmarchyStyle::OmarchyStyle() : QProxyStyle(QStringLiteral("Fusion")) {}
+
+void OmarchyStyle::polish(QWidget* widget)
+{
+    QProxyStyle::polish(widget);
+    if (!widget) return;
+    // Translucent popup surfaces let stylesheet border-radius clip cleanly without dark backing corners.
+    if (qobject_cast<QMenu*>(widget) || widget->inherits("QComboBoxPrivateContainer") ||
+        widget->inherits("QTipLabel")) {
+        if (!widget->isVisible()) widget->setAttribute(Qt::WA_TranslucentBackground, look().radius > 0);
+    }
+}
 
 void OmarchyStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* p,
                                  const QWidget* widget) const
@@ -44,10 +59,12 @@ void OmarchyStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* o
     case PE_IndicatorBranch:
         if (option->state & State_Children) arrow(option->state & State_Open ? "down" : "forward");
         return;   // no lines between the rows
-    case PE_IndicatorTabClose:
-        drawOmarchyIcon(p, "close", QRectF(option->rect).adjusted(2, 2, -2, -2),
+    case PE_IndicatorTabClose: {
+        const qreal inset = std::max(1, l.px(2));
+        drawOmarchyIcon(p, "close", QRectF(option->rect).adjusted(inset, inset, -inset, -inset),
                         option->state & State_MouseOver ? l.brightForeground : l.secondary());
         return;
+    }
     case PE_FrameFocusRect: return;   // focus shows as an accent border, from the style sheet
     case PE_IndicatorMenuCheckMark:
         if (option->state & (State_On | State_Sunken)) drawOmarchyIcon(p, "check", option->rect, l.accent);
@@ -62,7 +79,7 @@ void OmarchyStyle::drawPrimitive(PrimitiveElement element, const QStyleOption* o
         p->setBrush(on ? QBrush(enabled ? l.accent : l.line(90)) : QBrush(Qt::NoBrush));
         p->drawRoundedRect(on ? QRectF(option->rect) : r, std::min(3, l.radius), std::min(3, l.radius));
         p->restore();
-        if (on) drawOmarchyIcon(p, "check", r.adjusted(1, 1, -1, -1), l.accentForeground());
+        if (on) drawOmarchyIcon(p, "check", r.adjusted(1, 1, -1, -1), enabled ? l.accentForeground() : l.background);
         return;
     }
     default: QProxyStyle::drawPrimitive(element, option, p, widget);
@@ -78,6 +95,8 @@ int OmarchyStyle::pixelMetric(PixelMetric metric, const QStyleOption* option, co
     case PM_LayoutBottomMargin: return widget && widget->isWindow() ? look().px(20) : look().px(9);
     case PM_LayoutHorizontalSpacing:
     case PM_LayoutVerticalSpacing: return look().px(10);
+    case PM_TabCloseIndicatorWidth:
+    case PM_TabCloseIndicatorHeight: return look().px(16);
     default: return QProxyStyle::pixelMetric(metric, option, widget);
     }
 }
@@ -122,26 +141,29 @@ QPixmap OmarchyStyle::standardPixmap(StandardPixmap pixmap, const QStyleOption* 
 // Sizes, fills and borders are those of Folio, Omarchy's file manager.
 QString omarchyStyleSheet(const ThemeLook& l, const QString& images)
 {
-    // New names every time, because Qt caches images by file name.
+    // New names every time, because Qt caches images by file name. Prune earlier ones first.
+    QDir dir(images);
+    for (const QString& stale : dir.entryList({QStringLiteral("*.png")}, QDir::Files)) dir.remove(stale);
+
     static int version = 0;
     ++version;
-    const auto image = [&](const char* icon) {
+    const auto image = [&](const char* icon, const char* tag, const QColor& color) {
         QPixmap pm(48, 48);   // drawn at 12 px: sharp up to a scale of 4
         pm.fill(Qt::transparent);
         QPainter p(&pm);
-        drawOmarchyIcon(&p, icon, pm.rect(), l.foreground);
+        drawOmarchyIcon(&p, icon, pm.rect(), color);
         p.end();
-        const QString path = QStringLiteral("%1/%2-%3.png").arg(images, QLatin1String(icon)).arg(version);
+        const QString path = QStringLiteral("%1/%2%3-%4.png").arg(images, QLatin1String(icon), QLatin1String(tag)).arg(version);
         return pm.save(path) ? QStringLiteral("url(\"%1\")").arg(path) : QStringLiteral("none");
     };
     QString css = QStringLiteral(R"css(
-QToolTip { background: @tip; color: @bright; border: 1px solid @line; padding: {5}px {9}px; }
+QToolTip { background: @tip; color: @bright; border: 1px solid @line; border-radius: @r; padding: {5}px {9}px; }
 
-QMenu { background: @bg; border: 1px solid @line; padding: 4px; }
+QMenu { background: @bg; border: 1px solid @line; border-radius: @R; padding: {4}px; }
 QMenu::item { padding: {6}px {28}px {6}px {28}px; border-radius: @r; color: @fg; }
 QMenu::item:selected { background: @accentFill; color: @bright; }
 QMenu::item:disabled { background: transparent; color: @faint; }
-QMenu::separator { height: 1px; background: @line; margin: 4px {10}px; }
+QMenu::separator { height: 1px; background: @line; margin: {4}px {10}px; }
 QMenu::indicator { width: {14}px; height: {14}px; left: {8}px; }
 QMenu::right-arrow { width: {12}px; height: {12}px; right: {8}px; }
 
@@ -168,13 +190,17 @@ QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabl
 QLineEdit QToolButton { padding: 0; }
 QComboBox::drop-down { border: none; width: {24}px; }
 QComboBox::down-arrow { image: @downArrow; width: {12}px; height: {12}px; }
+QComboBox::down-arrow:disabled { image: @downDisabledArrow; }
 QComboBox QLineEdit { background: transparent; border: none; padding: 0; }
-QComboBox QAbstractItemView { background: @bg; border: 1px solid @line; padding: 4px; }
-QComboBox QAbstractItemView::item { padding: {5}px {8}px; }
+QComboBox QAbstractItemView { background: @bg; border: 1px solid @line; border-radius: @R; padding: {4}px; outline: none; }
+QComboBox QAbstractItemView::item { padding: {5}px {8}px; border-radius: @r; }
+QComboBox QAbstractItemView::item:selected { background: @selected; color: @accent; }
 QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
     border: none; background: transparent; width: {18}px; }
 QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: @upArrow; width: {10}px; height: {10}px; }
+QSpinBox::up-arrow:disabled, QDoubleSpinBox::up-arrow:disabled { image: @upDisabledArrow; }
 QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: @downArrow; width: {10}px; height: {10}px; }
+QSpinBox::down-arrow:disabled, QDoubleSpinBox::down-arrow:disabled { image: @downDisabledArrow; }
 QCheckBox { spacing: {10}px; }
 QCheckBox::indicator { width: {18}px; height: {18}px; }
 
@@ -185,7 +211,7 @@ QListView::item:selected, QTreeView::item:selected { background: @selected; colo
 
 QTabWidget::pane { border: none; }
 QTabBar { background: transparent; qproperty-drawBase: 0; }
-QTabBar::tab { background: transparent; color: @dim; border: none; padding: {8}px {12}px; }
+QTabBar::tab { background: transparent; color: @dim; border: none; border-radius: @r; padding: {8}px {12}px; }
 QTabBar::tab:hover { background: @fill; color: @fg; }
 QTabBar::tab:selected { color: @accent; background: @fill; }
 QTabBar QToolButton { background: @bg; }
@@ -212,8 +238,8 @@ QProgressBar::chunk { background: @accent; border-radius: @r; }
 #header QLineEdit, #header QComboBox, #header QDoubleSpinBox { background: transparent; border-color: transparent; color: @fg; }
 #header QLineEdit:hover, #header QComboBox:hover, #header QDoubleSpinBox:hover { background: @fill; }
 #header QLineEdit:focus, #header QComboBox:focus, #header QDoubleSpinBox:focus { background: @dark; border-color: @accent; }
-#pageEdit { min-width: {38}px; max-width: {38}px; }
-#zoomBox { min-width: {104}px; max-width: {104}px; padding-right: 0; }
+#pageEdit { min-width: {46}px; max-width: {54}px; }
+#zoomBox { min-width: {112}px; max-width: {120}px; padding-right: 0; }
 #zoomBox QLineEdit { background: transparent; border: none; }
 #title { color: @bright; }
 #dim { color: @dim; }
@@ -232,10 +258,13 @@ QProgressBar::chunk { background: @accent; border-radius: @r; }
     accentFill.setAlpha(46);
     QColor selected = l.accent;
     selected.setAlpha(41);
+    const QColor faint = l.line(90);
     // Longer names first where one starts with another.
     const std::pair<const char*, QString> names[] = {
-        {"@downArrow", image("down")},
-        {"@upArrow", image("up")},
+        {"@downDisabledArrow", image("down", "-disabled", faint)},
+        {"@upDisabledArrow", image("up", "-disabled", faint)},
+        {"@downArrow", image("down", "", l.foreground)},
+        {"@upArrow", image("up", "", l.foreground)},
         {"@accentFill", rgba(accentFill)},
         {"@accent", l.accent.name()},
         {"@onAccent", l.accentForeground().name()},
@@ -244,7 +273,7 @@ QProgressBar::chunk { background: @accent; border-radius: @r; }
         {"@handleHover", rgba(l.line(128))},
         {"@handle", rgba(l.line(72))},
         {"@hover", rgba(l.line(26))},
-        {"@faint", rgba(l.line(90))},
+        {"@faint", rgba(faint)},
         {"@fill", rgba(l.line(13))},
         {"@line", rgba(l.line())},
         {"@edge", rgba(l.line(46))},

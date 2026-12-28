@@ -12,11 +12,14 @@
 class Document;
 class QCheckBox;
 class QComboBox;
+class QFormLayout;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
+class QVBoxLayout;
 class PrintPreviewCanvas;
 
 class PrintDialog : public QDialog {
@@ -42,7 +45,11 @@ public:
     // Executes the current settings into a PDF file directly (used by both Save as PDF and tests).
     bool printToPdfFile(const QString& path, QString* error);
 
+protected:
+    void changeEvent(QEvent* e) override;
+
 private:
+    void scaleUi();
     void populateDestinations(const QVector<DocumentPrinter::PrinterEntry>& printers, bool fromDiscovery);
     void populatePaperSizes();
     void updateDuplexAvailability();
@@ -81,6 +88,8 @@ private:
 
     // Preview side
     PrintPreviewCanvas* m_canvas = nullptr;
+    QHBoxLayout* m_navLayout = nullptr;
+    QVector<QToolButton*> m_navButtons;
     QLabel* m_sheetInfo = nullptr;
     QToolButton* m_prevBtn = nullptr;
     QToolButton* m_nextBtn = nullptr;
@@ -88,6 +97,11 @@ private:
     QLabel* m_pageTotalLabel = nullptr;
 
     // Controls sidebar
+    QWidget* m_sidebar = nullptr;
+    QVBoxLayout* m_sideLayout = nullptr;
+    QFormLayout* m_formLayout = nullptr;
+    QHBoxLayout* m_copiesLayout = nullptr;
+    QHBoxLayout* m_btnRow = nullptr;
     QComboBox* m_destination = nullptr;
     QLabel* m_printerStatus = nullptr;
     QComboBox* m_pagesMode = nullptr;

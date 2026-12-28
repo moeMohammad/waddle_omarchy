@@ -1,11 +1,14 @@
 #pragma once
 
+#include <QVector>
 #include <QWidget>
 
 #include <functional>
 
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QSpacerItem;
 class QTimer;
 class QToolButton;
 class SearchController;
@@ -26,15 +29,20 @@ signals:
 
 protected:
     void keyPressEvent(QKeyEvent* e) override;
+    void changeEvent(QEvent* e) override;
 
 private:
+    void scaleUi();
     void startSearch();
     void closeBar();
     void updateLabel();
 
     SearchController* m_controller = nullptr;
     std::function<int()> m_currentPage;
-    QLineEdit* m_edit;
+    QHBoxLayout* m_layout = nullptr;
+    QSpacerItem* m_labelGap = nullptr;
+    QVector<QToolButton*> m_iconButtons;
+    QLineEdit* m_edit = nullptr;
     QToolButton* m_matchCase;
     QToolButton* m_wholeWord;
     QLabel* m_label;

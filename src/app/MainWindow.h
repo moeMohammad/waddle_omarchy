@@ -15,9 +15,11 @@ class QAction;
 class QActionGroup;
 class QComboBox;
 class QDoubleSpinBox;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QMenu;
+class QSpacerItem;
 class QStackedWidget;
 class QTabWidget;
 class QTimer;
@@ -46,9 +48,11 @@ public:
     static bool quitAll();
 
 protected:
+    bool event(QEvent* e) override;
     void closeEvent(QCloseEvent* e) override;
     void dragEnterEvent(QDragEnterEvent* e) override;
     void dropEvent(QDropEvent* e) override;
+    void showEvent(QShowEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void changeEvent(QEvent* e) override;
 
@@ -88,7 +92,7 @@ private:
     QStackedWidget* m_pages;   // the start page, or the tabs
     StartPage* m_start;
     QTabWidget* m_tabs;
-    QLabel* m_toast;           // messages, over the bottom left corner
+    QLabel* m_toast = nullptr;           // messages, over the bottom left corner
     QTimer* m_toastTimer;
     QHash<int, QAction*> m_toolActions;
     QActionGroup* m_toolGroup;
@@ -96,6 +100,9 @@ private:
     QPointer<PresentationWindow> m_presentation;
 
     // header widgets
+    QHBoxLayout* m_headerLayout = nullptr;
+    QHBoxLayout* m_toolRowLayout = nullptr;
+    QVector<QSpacerItem*> m_headerSpacers;
     QLabel* m_title;
     QLabel* m_readOnly;
     QToolButton* m_saveButton;
@@ -111,7 +118,7 @@ private:
     QLineEdit* m_pageEdit;
     QLabel* m_pageCount;
     QComboBox* m_zoomBox;
-    QToolButton* m_colorButton;
+    QToolButton* m_colorButton = nullptr;
     QDoubleSpinBox* m_widthBox;
 
     // actions

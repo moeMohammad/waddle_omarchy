@@ -8,6 +8,8 @@
 #include "app/Settings.h"
 #include "mupdf/Document.h"
 #include "mupdf/MuContext.h"
+#include "mupdf/ReplacementFile.h"
+#include "omarchy/Style.h"
 #include "omarchy/Theme.h"
 #include "present/PresentationWindow.h"
 #include "print/DocumentPrinter.h"
@@ -35,6 +37,7 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListView>
@@ -48,6 +51,8 @@
 #include <QPlainTextEdit>
 #include <QPdfWriter>
 #include <QPrinter>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QSettings>
@@ -168,12 +173,14 @@ class WaddleTests : public QObject {
 
 private slots:
     void initTestCase();
+    void cleanupTestCase();
     void openAndMeasure();
     void openOtherFormats();
     void render();
     void textSelectionAndSearch();
     void searchController();
     void annotateSaveReopen();
+    void undoToSavedClearsModified();
     void moveDeleteUndo();
     void saveKeepsRenderedPages();
     void pageCachesDropTheOldest();
@@ -188,6 +195,7 @@ private slots:
     void saveKeepsSymlink();
     void saveRefusesReadOnlyFile();
     void saveAsOverExistingFile();
+    void replacementFileUniqueTempAndFsync();
     void fileRewrittenInPlace();
     void failedSaveForcesFullRewrite();
     void saveAsksBeforeReplacingNewerFile();
@@ -270,10 +278,19 @@ private slots:
     void themeColors_data();
     void themeColors();
     void themeFollowedLive();
+    void bitmapFontFallsBackToScalable();
+    void headlessCliHelpAndVersion();
     void emptyWindowOffersRecentFiles();
     void headerFoldsInNarrowWindow();
     void shortcutCard();
     void goToPageUsesTheHeader();
+    void headerFitsHalfScreenWhenThemed();
+    void sidebarScalesLiveAndKeepsAllTabsVisible();
+    void presentationOverlayFollowsThemeAndPixelSize();
+    void printDialogFitsAtLargeTextSize();
+    void emptyWindowShowsTitleAndScalesRecentList();
+    void missingFileReloadUsesDirectoryWatch();
+    void helpOverlayCtrlQQuitsAndListsShortcuts();
     void quittingKeepsTheSession();   // last: it quits every window
 
 private:
@@ -353,6 +370,15 @@ void WaddleTests::initTestCase()
     QSettings().clear();   // left by an earlier run
     MuContext::init();
     RenderQueue::instance();
+}
+
+void WaddleTests::cleanupTestCase()
+{
+    const QString file = QSettings().fileName();
+    if (file.contains(QStringLiteral("/.qttest/"))) {
+        QFile::remove(file);
+        QFileInfo(file).dir().removeRecursively();
+    }
 }
 
 void WaddleTests::openAndMeasure()
@@ -580,6 +606,37 @@ void WaddleTests::annotateSaveReopen()
     }
     auto twice = openDoc(path);
     QCOMPARE(twice->annotations(1).size(), 4);
+}
+
+void WaddleTests::undoToSavedClearsModified()
+{
+    const QString path = makePdf(QStringLiteral("undo-clean.pdf"), 1);
+    auto doc = openDoc(path);
+    QVERIFY(!doc->isModified());
+    QVERIFY(doc->addNote(0, QPointF(50, 50), QStringLiteral("first"), Qt::yellow));
+    QVERIFY(doc->addNote(0, QPointF(100, 100), QStringLiteral("second"), Qt::yellow));
+    QVERIFY(doc->isModified());
+
+    doc->undo();
+    QVERIFY(doc->canUndo());
+    QVERIFY(doc->isModified());
+
+    doc->undo();
+    QVERIFY(!doc->canUndo());
+    QVERIFY(!doc->isModified());   // back to the saved state
+
+    doc->redo();
+    QVERIFY(doc->canUndo());
+    QVERIFY(doc->isModified());
+
+    doc->undo();
+    QVERIFY(!doc->isModified());
+
+    QVERIFY(doc->addNote(0, QPointF(150, 150), QStringLiteral("after undo"), Qt::yellow));
+    QVERIFY(doc->isModified());
+    doc->save();
+    QVERIFY(!doc->isModified());
+    QVERIFY(!doc->canUndo());
 }
 
 void WaddleTests::moveDeleteUndo()
@@ -906,7 +963,7 @@ void WaddleTests::failedRenameKeepsEdits()
     QVERIFY_THROWS_EXCEPTION(std::exception, doc->save());
     QVERIFY(doc->isModified());
     QCOMPARE(doc->annotations(0).size(), 1);
-    QVERIFY(!QFile::exists(path + QStringLiteral(".waddle-tmp")));
+    QVERIFY(QDir(m_dir.path()).entryList({QStringLiteral("blocked.pdf*.waddle-tmp")}).isEmpty());
 
     QVERIFY(QDir().rmdir(path));
     doc->save();
@@ -955,12 +1012,36 @@ void WaddleTests::saveAsOverExistingFile()
     QVERIFY(doc->addNote(0, QPointF(50, 50), QStringLiteral("replaced"), Qt::yellow));
     doc->saveAs(existing);
     QCOMPARE(doc->path(), existing);
-    QVERIFY(!QFile::exists(existing + QStringLiteral(".waddle-tmp")));
+    QVERIFY(QDir(m_dir.path()).entryList({QStringLiteral("existing.pdf*.waddle-tmp")}).isEmpty());
     QVERIFY(QFile::permissions(existing).testFlags(permissions));
     QVERIFY(!QFile::permissions(existing).testFlag(QFile::ReadOther));
     auto again = openDoc(existing);
     QCOMPARE(again->pageCount(), 2);
     QCOMPARE(again->annotations(0).size(), 1);
+}
+
+void WaddleTests::replacementFileUniqueTempAndFsync()
+{
+    QTemporaryDir dir;
+    const QString target = dir.filePath(QStringLiteral("doc.pdf"));
+    rewriteInPlace(target, "original");
+    {
+        ReplacementFile first(target);
+        ReplacementFile second(target);
+        QVERIFY(first.path() != second.path());
+        QVERIFY(first.path().endsWith(QStringLiteral(".waddle-tmp")));
+        QVERIFY(second.path().endsWith(QStringLiteral(".waddle-tmp")));
+        QVERIFY(QFileInfo::exists(first.path()));
+        QVERIFY(QFileInfo::exists(second.path()));
+
+        rewriteInPlace(second.path(), "updated");
+        second.commit();
+        QCOMPARE(readFile(target), QByteArray("updated"));
+        QVERIFY(!QFileInfo::exists(second.path()));
+        // `first` is still uncommitted and gets removed on scope exit without touching target.
+    }
+    QCOMPARE(readFile(target), QByteArray("updated"));
+    QVERIFY(QDir(dir.path()).entryList({QStringLiteral("*.waddle-tmp")}).isEmpty());
 }
 
 void WaddleTests::fileRewrittenInPlace()
@@ -1006,7 +1087,7 @@ void WaddleTests::failedSaveForcesFullRewrite()
         }
         QVERIFY(doc->isModified());
         QCOMPARE(readFile(path), original);
-        QVERIFY(!QFile::exists(path + QStringLiteral(".waddle-tmp")));
+        QVERIFY(QDir(m_dir.path()).entryList({QStringLiteral("diskfull.pdf*.waddle-tmp")}).isEmpty());
         QVERIFY(doc->addNote(0, QPointF(90, 50), QStringLiteral("after the failure"), Qt::yellow));
         doc->save();
         QVERIFY(!doc->isModified());
@@ -1020,7 +1101,8 @@ void WaddleTests::failedSaveForcesFullRewrite()
             QVERIFY_THROWS_EXCEPTION(std::exception, doc->saveAs(other));
         }
         QCOMPARE(doc->path(), path);
-        QVERIFY(!QFile::exists(other) && !QFile::exists(other + QStringLiteral(".waddle-tmp")));
+        QVERIFY(!QFile::exists(other) &&
+                QDir(m_dir.path()).entryList({QStringLiteral("diskfull-copy.pdf*.waddle-tmp")}).isEmpty());
         doc->save();
         QVERIFY(!isDamaged(path));
         auto again = openDoc(path);
@@ -3247,15 +3329,25 @@ void WaddleTests::themeColors_data()
     QTest::addColumn<QByteArray>("toml");
     QTest::addColumn<bool>("valid");
     QTest::addColumn<QColor>("background");
+    QTest::addColumn<QColor>("darkBackground");
+    QTest::addColumn<QColor>("brightForeground");
     QTest::addColumn<QColor>("accent");
     QTest::addColumn<bool>("light");
     QTest::newRow("quoted") << QByteArray("mode = \"dark\"\naccent = \"#7aa2f7\"\nbackground = \"#1a1b26\"\nforeground = \"#a9b1d6\"\n")
-                            << true << QColor(0x1a1b26) << QColor(0x7aa2f7) << false;
+                            << true << QColor(0x1a1b26) << QColor(0x14, 0x14, 0x1d) << QColor(0xa9b1d6)
+                            << QColor(0x7aa2f7) << false;
     QTest::newRow("bare, with comments") << QByteArray("accent = #1e66f5 # blue\nbackground = '#eff1f5' # paper\nforeground = #4c4f69\n")
-                                         << true << QColor(0xeff1f5) << QColor(0x1e66f5) << true;
+                                         << true << QColor(0xeff1f5) << QColor(0xb3, 0xb5, 0xb8) << QColor(0x4c4f69)
+                                         << QColor(0x1e66f5) << true;
     QTest::newRow("terminal names") << QByteArray("color0 = \"#000000\"\ncolor7 = \"#ffffff\"\ncolor4 = \"#0000ff\"\n")
-                                    << true << QColor(Qt::black) << QColor(0x0000ff) << false;
-    QTest::newRow("empty") << QByteArray() << false << ThemeLook().background << ThemeLook().accent << false;
+                                    << true << QColor(Qt::black) << QColor(Qt::black) << QColor(Qt::white)
+                                    << QColor(0x0000ff) << false;
+    QTest::newRow("crlf and short aliases")
+        << QByteArray("mode = \"dark\"\r\nbg = \"#202430\"\r\ndark_bg = \"#101218\"\r\nlighter_bg = \"#303648\"\r\n"
+                      "fg = \"#c0c6d8\"\r\nbright_fg = \"#f0f4ff\"\r\naccent = \"#88aaee\" # note\r\n")
+        << true << QColor(0x202430) << QColor(0x101218) << QColor(0xf0f4ff) << QColor(0x88aaee) << false;
+    QTest::newRow("empty") << QByteArray() << false << ThemeLook().background << ThemeLook().darkBackground
+                           << ThemeLook().brightForeground << ThemeLook().accent << false;
 }
 
 void WaddleTests::themeColors()
@@ -3266,6 +3358,8 @@ void WaddleTests::themeColors()
     ThemeLook l;
     QTEST(Theme::readColors(path, &l), "valid");
     QTEST(l.background, "background");
+    QTEST(l.darkBackground, "darkBackground");
+    QTEST(l.brightForeground, "brightForeground");
     QTEST(l.accent, "accent");
     QTEST(l.light, "light");
 }
@@ -3331,6 +3425,35 @@ void WaddleTests::themeFollowedLive()
         QVERIFY(RenderQueue::key(doc.get(), 0, 1, 0, true, 0) != oldKey);   // or the old images would be drawn
         QCOMPARE(RenderQueue::key(doc.get(), 0, 1, 0, false, 0), plainKey);
 
+        // Transient theme swap: `theme/` removed while `next-theme/` is staged must not flash dark fallback.
+        write(state + QStringLiteral("/next-theme/colors.toml"),
+              "mode = \"light\"\naccent = \"#205ea6\"\nbackground = \"#fffcf0\"\nforeground = \"#100f0f\"\n");
+        QVERIFY(QDir(state + QStringLiteral("/theme")).removeRecursively());
+        QTest::qWait(200);
+        QCOMPARE(look().background, QColor(0xeff1f5));
+        QVERIFY(look().light);
+        QVERIFY(QDir().rename(state + QStringLiteral("/next-theme"), state + QStringLiteral("/theme")));
+        QTRY_COMPARE(look().background, QColor(0xfffcf0));
+
+        // Live font switching via ~/.config/fontconfig/fonts.conf.
+        QString otherFont;
+        for (const QString& fam : QFontDatabase::families()) {
+            if (fam != QApplication::font().family() && QFontDatabase::isFixedPitch(fam) &&
+                QFontDatabase::isScalable(fam)) {
+                otherFont = fam;
+                break;
+            }
+        }
+        if (!otherFont.isEmpty()) {
+            const QByteArray xml =
+                "<?xml version=\"1.0\"?><fontconfig><match target=\"pattern\">"
+                "<test name=\"family\" qual=\"any\"><string>monospace</string></test>"
+                "<edit name=\"family\" mode=\"prepend_first\" binding=\"strong\"><string>" +
+                otherFont.toUtf8() + "</string></edit></match></fontconfig>\n";
+            write(config + QStringLiteral("/fontconfig/fonts.conf"), xml);
+            QTRY_COMPARE_WITH_TIMEOUT(QApplication::font().family(), otherFont, 3000);
+        }
+
         // omarchy display text size: the file and its folder are new.
         write(config + QStringLiteral("/omarchy/shell.toml"), "[bar]\nbase-size = 40\n[font]\nbase-size = 18 # px\n");
         QTRY_COMPARE(look().textScale, 1.5);
@@ -3340,6 +3463,17 @@ void WaddleTests::themeFollowedLive()
         events->write("workspace>>2\nconfigreloaded>>\n");
         events->flush();
         QTRY_COMPARE(look().radius, 0);
+
+        // StyleSheet image dir prunes stale arrow PNGs on repeated rebuilds.
+        QTemporaryDir imgDir;
+        ThemeLook l = look();
+        omarchyStyleSheet(l, imgDir.path());
+        const QStringList firstPngs = QDir(imgDir.path()).entryList({QStringLiteral("*.png")});
+        QCOMPARE(firstPngs.size(), 4);
+        omarchyStyleSheet(l, imgDir.path());
+        const QStringList secondPngs = QDir(imgDir.path()).entryList({QStringLiteral("*.png")});
+        QCOMPARE(secondPngs.size(), 4);
+        QVERIFY(firstPngs != secondPngs);
     }
     { Theme plain(Theme::Sources{dir.filePath(QStringLiteral("none")), dir.filePath(QStringLiteral("none")), {}, {}}); }   // resets look()
     QCOMPARE(look().textScale, 1.0);
@@ -3349,6 +3483,36 @@ void WaddleTests::themeFollowedLive()
     QApplication::setPalette(oldPalette);
     QApplication::setFont(oldFont);
     RenderQueue::setDarkColors(Qt::black, Qt::white);
+}
+
+void WaddleTests::bitmapFontFallsBackToScalable()
+{
+    const QString resolved = Theme::resolveFontFamily(QStringLiteral("Terminus"));
+    QVERIFY(!resolved.isEmpty());
+    QVERIFY(resolved != QLatin1String("Terminus"));
+    if (resolved != QLatin1String("monospace")) QVERIFY(QFontDatabase::isScalable(resolved));
+}
+
+void WaddleTests::headlessCliHelpAndVersion()
+{
+    const QString binary = QCoreApplication::applicationDirPath() + QStringLiteral("/waddle");
+    QVERIFY2(QFileInfo::exists(binary), qPrintable(binary));
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.remove(QStringLiteral("DISPLAY"));
+    env.remove(QStringLiteral("WAYLAND_DISPLAY"));
+    env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
+
+    for (const QString& flag : {QStringLiteral("--version"), QStringLiteral("--help")}) {
+        QProcess proc;
+        proc.setProcessEnvironment(env);
+        proc.start(binary, {flag});
+        QVERIFY2(proc.waitForFinished(5000), qPrintable(flag));
+        QCOMPARE(proc.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(proc.exitCode(), 0);
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput());
+        QVERIFY2(out.contains(QStringLiteral("Waddle")) || out.contains(QStringLiteral(WADDLE_VERSION)),
+                 qPrintable(out));
+    }
 }
 
 void WaddleTests::emptyWindowOffersRecentFiles()
@@ -3509,6 +3673,278 @@ void WaddleTests::quittingKeepsTheSession()
     MainWindow next;
     next.restoreSession();
     QCOMPARE(next.findChild<QTabWidget*>()->count(), 2);
+}
+
+#include <QTabBar>
+
+namespace {
+// Sets up a temporary Omarchy Theme for a test and puts Qt's default look back when destroyed.
+struct ScopedTestTheme {
+    QTemporaryDir dir;
+    QString state;
+    QString config;
+    QPalette oldPalette;
+    QFont oldFont;
+    std::unique_ptr<Theme> theme;
+
+    explicit ScopedTestTheme(int baseSize = 12,
+                             const QByteArray& colors = "mode = \"dark\"\naccent = \"#7aa2f7\"\n"
+                                                        "background = \"#1a1b26\"\ndark_background = \"#13141c\"\n"
+                                                        "lighter_background = \"#24283b\"\nforeground = \"#a9b1d6\"\n"
+                                                        "bright_foreground = \"#c0caf5\"\n")
+        : state(dir.filePath(QStringLiteral("state"))), config(dir.filePath(QStringLiteral("config"))),
+          oldPalette(QApplication::palette()), oldFont(QApplication::font())
+    {
+        writeColors(colors);
+        writeBaseSize(baseSize);
+        theme = std::make_unique<Theme>(Theme::Sources{state, config, {}, {}});
+    }
+
+    void writeColors(const QByteArray& colors) const
+    {
+        QDir().mkpath(state + QStringLiteral("/theme"));
+        QFile f(state + QStringLiteral("/theme/colors.toml"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(colors);
+    }
+
+    void writeBaseSize(int px) const
+    {
+        QDir().mkpath(config + QStringLiteral("/omarchy"));
+        QFile f(config + QStringLiteral("/omarchy/shell.toml"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(QByteArray("[font]\nbase-size = ") + QByteArray::number(px) + "\n");
+    }
+
+    ~ScopedTestTheme()
+    {
+        theme.reset();
+        Theme reset(Theme::Sources{dir.filePath(QStringLiteral("none")), dir.filePath(QStringLiteral("none")), {}, {}});
+        qApp->setStyleSheet(QString());
+        QApplication::setStyle(QStringLiteral("Fusion"));
+        QApplication::setPalette(oldPalette);
+        QApplication::setFont(oldFont);
+        RenderQueue::setDarkColors(Qt::black, Qt::white);
+    }
+};
+} // namespace
+
+void WaddleTests::headerFitsHalfScreenWhenThemed()
+{
+    ScopedTestTheme scoped(12);
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(w.openFile(makePdf(QStringLiteral("a-long-document-title-for-half-screen-tiling-check.pdf"), 2)));
+    QCoreApplication::processEvents();
+
+    auto* title = w.findChild<QLabel*>(QStringLiteral("title"));
+    auto* toolRow = w.findChild<QWidget*>(QStringLiteral("toolRow"));
+    auto* widthBox = w.findChild<QDoubleSpinBox*>();
+    QVERIFY(title && toolRow && widthBox);
+
+    // At 1200 px (1.0x), all 8 tool buttons must have real geometry inside m_toolRow.
+    const auto verifyWideToolRow = [&] {
+        QVERIFY(toolRow->isVisible());
+        QVERIFY2(toolRow->width() > 0, qPrintable(QStringLiteral("toolRow width %1").arg(toolRow->width())));
+        int visibleTools = 0;
+        for (const QToolButton* b : toolRow->findChildren<QToolButton*>()) {
+            QVERIFY(b->isVisible());
+            QVERIFY2(b->width() >= look().px(18),
+                     qPrintable(QStringLiteral("tool button width %1").arg(b->width())));
+            QVERIFY2(toolRow->rect().contains(b->geometry()),
+                     qPrintable(QStringLiteral("tool button rect %1,%2 %3x%4 outside %5x%6")
+                                    .arg(b->x()).arg(b->y()).arg(b->width()).arg(b->height())
+                                    .arg(toolRow->width()).arg(toolRow->height())));
+            ++visibleTools;
+        }
+        QCOMPARE(visibleTools, 8);
+    };
+    verifyWideToolRow();
+
+    // At 12 px text size (1.0x), shrinking from 1200 to 590 must not be blocked by the tool row.
+    w.resize(590, 660);
+    QCoreApplication::processEvents();
+    QCOMPARE(w.width(), 590);
+    QVERIFY(!toolRow->isVisible());
+    QVERIFY2(title->width() >= 40, qPrintable(QStringLiteral("title width %1").arg(title->width())));
+
+    // Activating Pen at 590 px @ 1.0x keeps the window at 590 px and leaves the title readable.
+    QTest::keyClick(w.findChild<DocumentView*>(), Qt::Key_P);
+    QCoreApplication::processEvents();
+    QCOMPARE(w.width(), 590);
+    QVERIFY(widthBox->isVisible());
+    QVERIFY2(title->width() >= 40, qPrintable(QStringLiteral("title width with pen %1").arg(title->width())));
+
+    // Live switch to 18 px text size (1.5x): window must still fit 590 px with readable title.
+    scoped.writeBaseSize(18);
+    QTRY_COMPARE(look().textScale, 1.5);
+    w.resize(590, 660);
+    QCoreApplication::processEvents();
+    QCOMPARE(w.width(), 590);
+    QVERIFY(!widthBox->isVisible());
+    QVERIFY2(title->width() >= 40, qPrintable(QStringLiteral("title width at 18px %1").arg(title->width())));
+
+    // Expanding back to wide at 1.5x shows all 8 tool buttons at scaled sizes.
+    w.resize(1350, 800);
+    QCoreApplication::processEvents();
+    verifyWideToolRow();
+}
+
+void WaddleTests::sidebarScalesLiveAndKeepsAllTabsVisible()
+{
+    ScopedTestTheme scoped(12);
+    MainWindow w;
+    w.resize(1000, 700);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(w.openFile(makePdf(QStringLiteral("sidebar-scale.pdf"), 2)));
+    QCoreApplication::processEvents();
+
+    auto* sidebar = w.findChild<Sidebar*>();
+    QVERIFY(sidebar);
+    QCOMPARE(sidebar->count(), 4);
+    QCOMPARE(sidebar->iconSize(), QSize(18, 18));
+
+    scoped.writeBaseSize(18);
+    QTRY_COMPARE(look().textScale, 1.5);
+    QCoreApplication::processEvents();
+
+    QCOMPARE(sidebar->iconSize(), QSize(27, 27));
+    QTabBar* bar = sidebar->tabBar();
+    QVERIFY(sidebar->minimumWidth() >= bar->sizeHint().width());
+    QVERIFY2(bar->tabRect(3).right() <= sidebar->width(),
+             qPrintable(QStringLiteral("4th tab right=%1 > sidebar width=%2")
+                            .arg(bar->tabRect(3).right())
+                            .arg(sidebar->width())));
+}
+
+void WaddleTests::presentationOverlayFollowsThemeAndPixelSize()
+{
+    ScopedTestTheme scoped(18);
+    auto doc = openDoc(makePdf(QStringLiteral("present-theme.pdf"), 4));
+    PresentationWindow window(doc, 0, QGuiApplication::primaryScreen());
+    window.resize(800, 600);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+
+    static std::atomic<int> badPointSizeWarnings;
+    badPointSizeWarnings = 0;
+    const QtMessageHandler oldHandler =
+        qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString& msg) {
+            if (msg.contains(QLatin1String("Point size <= 0"))) ++badPointSizeWarnings;
+        });
+
+    QTest::keyClicks(&window, QStringLiteral("3"));
+    const QImage darkShot = window.grab().toImage();
+    QCOMPARE(badPointSizeWarnings.load(), 0);
+
+    // Switch live to a light theme and verify the overlay box changes appearance.
+    scoped.writeColors("mode = \"light\"\naccent = \"#1e66f5\"\nbackground = \"#eff1f5\"\n"
+                       "dark_background = \"#e3e4e8\"\nlighter_background = \"#dce0e8\"\n"
+                       "foreground = \"#4c4f69\"\nbright_foreground = \"#4c4f69\"\n");
+    QTRY_VERIFY(look().light);
+    QCoreApplication::processEvents();
+    const QImage lightShot = window.grab().toImage();
+    qInstallMessageHandler(oldHandler);
+
+    QCOMPARE(badPointSizeWarnings.load(), 0);
+    // Compare the bottom-right overlay corner region across themes.
+    const QRect corner(darkShot.width() - 220, darkShot.height() - 90, 200, 70);
+    QVERIFY(darkShot.copy(corner) != lightShot.copy(corner));
+}
+
+void WaddleTests::printDialogFitsAtLargeTextSize()
+{
+    ScopedTestTheme scoped(18);
+    PrintDialog dlg(openDoc(makePdf(QStringLiteral("print-scale.pdf"), 3)), 0, QStringLiteral("print-scale.pdf"));
+    dlg.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dlg));
+    QCoreApplication::processEvents();
+
+    QVERIFY2(dlg.width() <= 1150, qPrintable(QStringLiteral("PrintDialog width %1 exceeds 1150").arg(dlg.width())));
+    const auto buttons = dlg.findChildren<QToolButton*>();
+    QVERIFY(!buttons.isEmpty());
+    for (QToolButton* b : buttons) QCOMPARE(b->iconSize(), QSize(27, 27));
+}
+
+void WaddleTests::emptyWindowShowsTitleAndScalesRecentList()
+{
+    ScopedTestTheme scoped(12);
+    Settings::clearRecentFiles();
+    for (int i = 0; i < 4; ++i)
+        Settings::addRecentFile(makePdf(QStringLiteral("recent-scale-%1.pdf").arg(i), 1));
+
+    MainWindow w;
+    w.resize(900, 600);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+
+    auto* title = w.findChild<QLabel*>(QStringLiteral("title"));
+    QVERIFY(title);
+    QCOMPARE(title->text(), QStringLiteral("Waddle"));
+
+    auto* recent = w.findChild<QListWidget*>();
+    QVERIFY(recent && recent->isVisible() && recent->count() == 4);
+    const int heightBefore = recent->height();
+
+    scoped.writeBaseSize(18);
+    QTRY_COMPARE(look().textScale, 1.5);
+    QCoreApplication::processEvents();
+    QVERIFY2(recent->height() > heightBefore,
+             qPrintable(QStringLiteral("recent list height did not grow: %1 -> %2").arg(heightBefore).arg(recent->height())));
+}
+
+void WaddleTests::missingFileReloadUsesDirectoryWatch()
+{
+    const QString subDir = m_dir.filePath(QStringLiteral("watch-sub"));
+    QVERIFY(QDir().mkpath(subDir));
+    const QString path = subDir + QStringLiteral("/rebuilt-dir.pdf");
+    QVERIFY(QFile::copy(makePdf(QStringLiteral("seed-2p.pdf"), 2), path));
+
+    std::unique_ptr<DocumentTab> tab(DocumentTab::open(path, nullptr));
+    QVERIFY(tab);
+    // No repeating polling timer may exist on DocumentTab.
+    for (const QTimer* timer : tab->findChildren<QTimer*>(Qt::FindDirectChildrenOnly))
+        QVERIFY2(timer->isSingleShot(), "DocumentTab must not run a repeating polling timer");
+
+    // Delete the file, wait, then recreate it: directory watch catches it without polling.
+    QVERIFY(QFile::remove(path));
+    QTest::qWait(600);
+    QVERIFY(QFile::copy(makePdf(QStringLiteral("seed-3p.pdf"), 3), path));
+    QTRY_COMPARE_WITH_TIMEOUT(tab->document()->pageCount(), 3, 5000);
+
+    // Delete the entire parent folder and recreate both folder and file.
+    QVERIFY(QDir(subDir).removeRecursively());
+    QTest::qWait(600);
+    QVERIFY(QDir().mkpath(subDir));
+    QVERIFY(QFile::copy(makePdf(QStringLiteral("seed-4p.pdf"), 4), path));
+    QTRY_COMPARE_WITH_TIMEOUT(tab->document()->pageCount(), 4, 5000);
+}
+
+void WaddleTests::helpOverlayCtrlQQuitsAndListsShortcuts()
+{
+    auto* w = new MainWindow;
+    w->resize(1000, 700);
+    w->show();
+    QVERIFY(QTest::qWaitForWindowActive(w));
+    QVERIFY(w->openFile(makePdf(QStringLiteral("help-keys.pdf"), 1)));
+
+    actionWithText(*w, QStringLiteral("Keyboard Shortcuts"))->trigger();
+    QPointer<HelpOverlay> card = w->findChild<HelpOverlay*>();
+    QVERIFY(card && card->isVisible());
+
+    QStringList texts;
+    for (const QLabel* l : card->findChildren<QLabel*>()) texts << l->text();
+    QVERIFY(texts.contains(QStringLiteral("1..9")));
+    QVERIFY(texts.contains(QStringLiteral("Delete")));
+    QVERIFY(texts.contains(QStringLiteral("Escape")));
+    QVERIFY(texts.contains(QStringLiteral("Wheel")));
+
+    QPointer<MainWindow> guard(w);
+    QTest::keyClick(card, Qt::Key_Q, Qt::ControlModifier);
+    QTRY_VERIFY(!guard);
 }
 
 QTEST_MAIN(WaddleTests)

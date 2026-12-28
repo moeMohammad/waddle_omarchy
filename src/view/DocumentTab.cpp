@@ -4,6 +4,7 @@
 #include "SearchBar.h"
 #include "Sidebar.h"
 #include "mupdf/Document.h"
+#include "omarchy/Theme.h"
 #include "print/DocumentPrinter.h"
 #include "render/PageCache.h"
 #include "tools/AnnotationController.h"
@@ -69,7 +70,7 @@ DocumentTab::DocumentTab(std::shared_ptr<Document> doc, QWidget* parent)
     splitter->addWidget(right);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({230, 900});
+    splitter->setSizes({std::max(look().px(230), m_sidebar->minimumWidth()), look().px(900)});
     splitter->setCollapsible(1, false);
 
     auto* layout = new QVBoxLayout(this);
@@ -97,16 +98,8 @@ DocumentTab::DocumentTab(std::shared_ptr<Document> doc, QWidget* parent)
     m_reloadTimer->setSingleShot(true);
     m_reloadTimer->setInterval(400);   // the writer may still be busy
     connect(m_watcher, &QFileSystemWatcher::fileChanged, m_reloadTimer, qOverload<>(&QTimer::start));
+    connect(m_watcher, &QFileSystemWatcher::directoryChanged, m_reloadTimer, qOverload<>(&QTimer::start));
     connect(m_reloadTimer, &QTimer::timeout, this, &DocumentTab::onFileChanged);
-    // The watcher forgets deleted files, and a rebuild can keep one away for
-    // a long time (make clean && make), so poll until it is back.
-    m_missingTimer = new QTimer(this);
-    m_missingTimer->setInterval(1000);
-    connect(m_missingTimer, &QTimer::timeout, this, [this] {
-        if (!QFileInfo::exists(m_doc->path())) return;
-        m_missingTimer->stop();
-        onFileChanged();
-    });
     watchFile();
 
     setFocusProxy(m_view);
@@ -135,8 +128,18 @@ bool DocumentTab::hasUnsavedWork() const
 
 void DocumentTab::watchFile()
 {
-    if (!m_watcher->files().isEmpty()) m_watcher->removePaths(m_watcher->files());
-    m_watcher->addPath(m_doc->path());
+    const QStringList old = m_watcher->files() + m_watcher->directories();
+    if (!old.isEmpty()) m_watcher->removePaths(old);
+    // Watch both the file and its nearest existing ancestor directory so a delete+recreate or
+    // atomic rename-over-target is caught via events with no polling timer.
+    const QString path = m_doc->path();
+    QStringList paths;
+    if (QFileInfo::exists(path)) paths << path;
+    QString dir = QFileInfo(path).absolutePath();
+    while (!QFileInfo::exists(dir) && dir != QFileInfo(dir).path()) dir = QFileInfo(dir).path();
+    if (!dir.isEmpty() && QFileInfo::exists(dir)) paths << dir;
+    paths.removeDuplicates();
+    if (!paths.isEmpty()) m_watcher->addPaths(paths);
 }
 
 void DocumentTab::onFileChanged()
@@ -147,12 +150,9 @@ void DocumentTab::onFileChanged()
         m_reloadTimer->start();
         return;
     }
-    if (!QFileInfo::exists(m_doc->path())) {
-        m_missingTimer->start();   // deleted, or being replaced
-        return;
-    }
     watchFile();
-    if (!m_doc->changedOnDisk()) return;   // our own save, for one
+    if (!QFileInfo::exists(m_doc->path())) return;   // deleted or being replaced; directory watch sees it return
+    if (!m_doc->changedOnDisk()) return;   // our own save, or another file in the same folder
     if (m_doc->isModified()) {
         emit statusMessage(tr("The file changed on disk; it was not reloaded because you have unsaved annotations."));
         return;
@@ -256,7 +256,7 @@ void DocumentTab::exportAnnotations()
         for (const AnnotInfo& a : m_doc->annotations(p, true)) items.append(ListedAnnot{p, m_doc->pageLabel(p), a});
     QApplication::restoreOverrideCursor();
     QSaveFile f(target);   // keeps the old file if this fails
-    f.setDirectWriteFallback(true);   // for a file in a folder that isn't writable
+    f.setDirectWriteFallback(false);   // never truncate an existing file in place
     if (!f.open(QIODevice::WriteOnly) || f.write(annotationsMarkdown(displayName(), items).toUtf8()) < 0 || !f.commit()) {
         QMessageBox::critical(this, tr("Export Failed"), f.errorString());
         return;

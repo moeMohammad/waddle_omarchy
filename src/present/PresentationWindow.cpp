@@ -1,6 +1,7 @@
 #include "PresentationWindow.h"
 
 #include "mupdf/Document.h"
+#include "omarchy/Theme.h"
 #include "render/PageCache.h"
 #include "render/RenderQueue.h"
 
@@ -118,19 +119,23 @@ void PresentationWindow::paintEvent(QPaintEvent*)
     request(m_page - 1, RenderQueue::Nearby);
 
     if (m_showOverlay || !m_digits.isEmpty()) {
+        const ThemeLook& l = look();
         const QString text = m_digits.isEmpty() ? tr("%1 / %2").arg(m_page + 1).arg(m_doc->pageCount())
                                                 : tr("Go to page: %1").arg(m_digits);
         QFont f = font();
-        f.setPointSizeF(f.pointSizeF() * 1.4);
+        f.setPixelSize(l.px(18));
         p.setFont(f);
-        const QRect textRect = p.fontMetrics().boundingRect(text).adjusted(-14, -8, 14, 8);
-        const QRect box(width() - textRect.width() - 24, height() - textRect.height() - 24, textRect.width(),
+        const int padX = l.px(14), padY = l.px(8), margin = l.px(24);
+        const QRect textRect = p.fontMetrics().boundingRect(text).adjusted(-padX, -padY, padX, padY);
+        const QRect box(width() - textRect.width() - margin, height() - textRect.height() - margin, textRect.width(),
                         textRect.height());
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0, 0, 0, 170));
-        p.drawRoundedRect(box, 8, 8);
-        p.setPen(Qt::white);
+        p.setRenderHint(QPainter::Antialiasing, l.radius > 0);
+        QColor bg = l.background;
+        bg.setAlpha(220);
+        p.setBrush(bg);
+        p.setPen(QPen(l.line(), 1));
+        p.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), l.radius, l.radius);
+        p.setPen(l.brightForeground);
         p.drawText(box, Qt::AlignCenter, text);
     }
 }
@@ -158,6 +163,13 @@ bool PresentationWindow::event(QEvent* e)
         update();
     }
     return QWidget::event(e);
+}
+
+void PresentationWindow::changeEvent(QEvent* e)
+{
+    QWidget::changeEvent(e);
+    if (e->type() == QEvent::StyleChange || e->type() == QEvent::PaletteChange || e->type() == QEvent::FontChange)
+        update();
 }
 
 void PresentationWindow::keyPressEvent(QKeyEvent* e)

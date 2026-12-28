@@ -30,6 +30,8 @@
 #include <QPainter>
 #include <QScreen>
 #include <QShortcut>
+#include <QShowEvent>
+#include <QSpacerItem>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTimer>
@@ -44,10 +46,25 @@ QList<MainWindow*> g_windows;
 bool g_saveSessions = true;
 bool g_quitting = false;   // Quit already asked about unsaved work and saved the session
 
-// Below these widths (at the default text size) the tools fold into one button, and the zoom
-// box goes. Half a laptop screen is a common size in a tiling window manager.
+// Below these widths (at the default text size) the tools fold into one button, tool
+// options fold away, and the zoom box goes. Half a laptop screen is a common size in a
+// tiling window manager.
 constexpr int kAllToolsWidth = 860;
+constexpr int kZoomWithToolsWidth = 640;
+constexpr int kToolOptionsWidth = 500;
 constexpr int kZoomBoxWidth = 460;
+constexpr int kPresentButtonWidth = 360;
+
+// Reports a small minimum width so tiling or resizing to half a screen is never blocked by
+// controls that layoutHeader() is about to fold away.
+class HeaderFrame : public QFrame {
+public:
+    using QFrame::QFrame;
+    QSize minimumSizeHint() const override
+    {
+        return {look().px(320), QFrame::minimumSizeHint().height()};
+    }
+};
 
 // A label that shortens its text instead of forcing the window to be wide enough for it.
 class ElidedLabel : public QLabel {
@@ -392,11 +409,15 @@ void MainWindow::createMenus()
 
 QWidget* MainWindow::createHeader()
 {
-    auto* header = new QFrame(this);
+    auto* header = new HeaderFrame(this);
     header->setObjectName(QStringLiteral("header"));
     auto* row = new QHBoxLayout(header);
-    row->setContentsMargins(8, 5, 8, 5);
-    row->setSpacing(2);
+    m_headerLayout = row;
+    auto addGap = [this, row] {
+        auto* sp = new QSpacerItem(look().px(6), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+        m_headerSpacers.append(sp);
+        row->addSpacerItem(sp);
+    };
     auto button = [this, header](QAction* action) {
         auto* b = new QToolButton(header);
         b->setDefaultAction(action);
@@ -409,14 +430,14 @@ QWidget* MainWindow::createHeader()
         auto* l = new QWidget(header);
         l->setObjectName(QStringLiteral("headerLine"));
         l->setAttribute(Qt::WA_StyledBackground);
-        l->setFixedSize(1, 18);
+        l->setFixedSize(1, look().px(18));
         return l;
     };
 
     m_sidebarButton = button(m_sidebar);
     row->addWidget(m_sidebarButton);
-    row->addSpacing(6);
-    m_title = new ElidedLabel(header);
+    addGap();
+    m_title = new ElidedLabel(QStringLiteral("Waddle"), header);
     m_title->setObjectName(QStringLiteral("title"));
     m_title->setTextFormat(Qt::PlainText);
     row->addWidget(m_title, 1);
@@ -426,7 +447,7 @@ QWidget* MainWindow::createHeader()
     row->addWidget(m_readOnly);
     m_saveButton = button(m_save);   // there only while something is unsaved
     row->addWidget(m_saveButton);
-    row->addSpacing(6);
+    addGap();
 
     m_pageEdit = new QLineEdit(header);
     m_pageEdit->setObjectName(QStringLiteral("pageEdit"));
@@ -490,9 +511,11 @@ QWidget* MainWindow::createHeader()
 
     // The tools, or in a narrow window one button that shows the tool in use.
     m_toolRow = new QWidget(header);
+    m_toolRow->setObjectName(QStringLiteral("toolRow"));
     auto* tools = new QHBoxLayout(m_toolRow);
+    m_toolRowLayout = tools;
     tools->setContentsMargins(0, 0, 0, 0);
-    tools->setSpacing(2);
+    tools->setSpacing(look().px(2));
     for (QAction* a : m_toolGroup->actions())
         if (ToolMode(a->data().toInt()) != ToolMode::Browse) tools->addWidget(button(a));
     m_toolButton = new QToolButton(header);
@@ -501,6 +524,8 @@ QWidget* MainWindow::createHeader()
     m_toolButton->setToolTip(tr("Tools"));
     auto* toolMenu = new QMenu(m_toolButton);
     toolMenu->addActions(m_toolGroup->actions());
+    toolMenu->addSeparator();
+    toolMenu->addAction(tr("Annotation &Color…"), this, &MainWindow::chooseToolColor);
     m_toolButton->setMenu(toolMenu);
     m_iconButtons.append(m_toolButton);
 
@@ -527,18 +552,18 @@ QWidget* MainWindow::createHeader()
     row->addWidget(m_colorButton);
     row->addWidget(m_toolRow);
     row->addWidget(m_toolButton);
-    row->addSpacing(6);
+    addGap();
     m_toolLine = line();
     row->addWidget(m_toolLine);
-    row->addSpacing(6);
+    addGap();
     row->addWidget(m_pageEdit);
     row->addWidget(m_pageCount);
-    row->addSpacing(6);
+    addGap();
     row->addWidget(m_zoomBox);
-    row->addSpacing(6);
+    addGap();
     m_findLine = line();
     row->addWidget(m_findLine);
-    row->addSpacing(6);
+    addGap();
     m_findButton = button(m_find);
     row->addWidget(m_findButton);
     m_presentButton = button(m_presentStart);
@@ -555,17 +580,25 @@ QWidget* MainWindow::createHeader()
     row->addWidget(m_menuButton);
 
     setTabOrder(m_pageEdit, m_zoomBox);
-    updateColorButton();
     scaleHeader();
     return header;
 }
 
-// Icon buttons follow the text size.
+// Header metrics and icons follow the text size.
 void MainWindow::scaleHeader()
 {
-    for (QToolButton* b : std::as_const(m_iconButtons)) b->setIconSize(QSize(look().px(18), look().px(18)));
+    const ThemeLook& l = look();
+    m_headerLayout->setContentsMargins(l.px(8), l.px(5), l.px(8), l.px(5));
+    m_headerLayout->setSpacing(l.px(2));
+    m_toolRowLayout->setSpacing(l.px(2));
+    for (QWidget* divider : {m_toolLine, m_findLine}) divider->setFixedSize(1, l.px(18));
+    for (QSpacerItem* sp : std::as_const(m_headerSpacers))
+        sp->changeSize(l.px(6), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_headerLayout->invalidate();
+    for (QToolButton* b : std::as_const(m_iconButtons)) b->setIconSize(QSize(l.px(18), l.px(18)));
     updateColorButton();
     layoutHeader();
+    if (m_toast) placeToast();
 }
 
 void MainWindow::layoutHeader()
@@ -573,14 +606,32 @@ void MainWindow::layoutHeader()
     const double wide = width() / look().textScale;
     const bool has = currentTab();
     const bool allTools = has && wide >= kAllToolsWidth;
+    const ToolMode tool = currentTool();
+    const bool showToolOpts = has && wide >= kToolOptionsWidth;
+    const bool showColor = showToolOpts && toolHasColor(tool);
+    const bool showWidth = showToolOpts && (tool == ToolMode::Pen || tool == ToolMode::FreeText);
     m_toolRow->setVisible(allTools);
     m_toolButton->setVisible(has && !allTools);
+    m_colorButton->setVisible(showColor);
+    m_widthBox->setVisible(showWidth);
     // An empty window needs only the menu.
     for (QWidget* w : {static_cast<QWidget*>(m_sidebarButton), m_toolLine, static_cast<QWidget*>(m_pageEdit),
-                       static_cast<QWidget*>(m_pageCount), m_findLine, static_cast<QWidget*>(m_findButton),
-                       static_cast<QWidget*>(m_presentButton)})
+                       static_cast<QWidget*>(m_pageCount), m_findLine, static_cast<QWidget*>(m_findButton)})
         w->setVisible(has);
-    m_zoomBox->setVisible(has && wide >= kZoomBoxWidth);
+    m_presentButton->setVisible(has && wide >= kPresentButtonWidth);
+    m_zoomBox->setVisible(has && wide >= ((showColor || showWidth) ? kZoomWithToolsWidth : kZoomBoxWidth));
+}
+
+bool MainWindow::event(QEvent* e)
+{
+    if (e->type() == QEvent::DevicePixelRatioChange && m_colorButton) updateColorButton();
+    return QMainWindow::event(e);
+}
+
+void MainWindow::showEvent(QShowEvent* e)
+{
+    QMainWindow::showEvent(e);
+    layoutHeader();
 }
 
 void MainWindow::resizeEvent(QResizeEvent* e)
@@ -612,9 +663,9 @@ void MainWindow::showMessage(const QString& text, int ms)
 
 void MainWindow::placeToast()
 {
-    const int margin = 12;
+    const int margin = look().px(12);
     QSize size = m_toast->sizeHint();
-    size.setWidth(std::min(size.width(), width() - 2 * margin));
+    size.setWidth(std::min(size.width(), std::max(0, width() - 2 * margin)));
     m_toast->setGeometry(QRect(QPoint(margin, height() - size.height() - margin), size));
 }
 
@@ -630,6 +681,8 @@ void MainWindow::showShortcuts()
     QVector<HelpOverlay::Shortcut> tools;
     for (const QAction* a : m_toolGroup->actions())
         if (!a->shortcut().isEmpty()) tools << of(a);
+    tools << HelpOverlay::Shortcut{tr("Delete annotation"), {tr("Delete"), tr("Backspace")}}
+          << HelpOverlay::Shortcut{tr("Clear selection"), {tr("Escape")}};
     new HelpOverlay(
         {{tr("Reading"),
           {{tr("Scroll"), {tr("Up"), tr("Down")}},
@@ -637,17 +690,18 @@ void MainWindow::showShortcuts()
            {tr("Next or previous page"), {tr("Right"), tr("Left")}},
            {tr("First or last page"), {tr("Home"), tr("End")}},
            of(m_goTo), of(m_goBack), of(m_goForward), of(m_bookmark), of(m_find), of(m_findNext), of(m_findPrev)}},
-         {tr("Tools"), tools},
          {tr("View"),
-          {of(m_zoomIn), of(m_zoomOut), of(m_zoomReset), of(m_fitWidth), of(m_fitPage), of(m_twoPage),
-           of(m_rotateCw), of(m_rotateCcw), of(m_dark), of(m_sidebar, tr("Sidebar")), of(m_fullScreen),
-           of(m_presentStart), of(m_presentCurrent)}},
+          {of(m_zoomIn), of(m_zoomOut), {tr("Zoom at cursor"), {tr("Ctrl+Wheel"), tr("Super+Wheel")}},
+           of(m_zoomReset), of(m_fitWidth), of(m_fitPage), of(m_twoPage), of(m_rotateCw), of(m_rotateCcw), of(m_dark),
+           of(m_sidebar, tr("Sidebar")), of(m_fullScreen), of(m_presentStart), of(m_presentCurrent)}},
+         {tr("Tools"), tools},
          {tr("Document"),
           {of(m_open), of(m_save), of(m_saveAs), of(m_print), of(m_undo), of(m_redo), of(m_copy),
            of(m_selectAll, tr("Select all text on page"))}},
          {tr("Window"),
-          {{tr("Menu"), {QStringLiteral("F10")}}, of(m_nextTab), of(m_prevTab), of(m_closeTabAct), of(m_reopenAct),
-           of(m_preferences), of(m_shortcuts), of(m_quit)}}},
+          {{tr("Menu"), {QStringLiteral("F10")}}, of(m_nextTab), of(m_prevTab),
+           {tr("Jump to tab"), {tr("Alt+1..9")}}, of(m_closeTabAct), of(m_reopenAct), of(m_preferences),
+           of(m_shortcuts), of(m_quit)}}},
         this);
 }
 
@@ -902,8 +956,6 @@ void MainWindow::setTool(ToolMode tool)
 void MainWindow::updateColorButton()
 {
     const ToolMode tool = currentTool();
-    const bool hasColor = toolHasColor(tool);
-    m_colorButton->setVisible(hasColor);
     m_toolButton->setIcon(m_toolActions.value(int(tool))->icon());
     const int size = look().px(18);
     QPixmap pm(QSize(size, size) * devicePixelRatioF());
@@ -917,8 +969,6 @@ void MainWindow::updateColorButton()
     p.end();
     m_colorButton->setIcon(QIcon(pm));
 
-    const bool sized = tool == ToolMode::Pen || tool == ToolMode::FreeText;
-    m_widthBox->setVisible(sized);
     m_widthBox->blockSignals(true);
     if (tool == ToolMode::FreeText) {
         m_widthBox->setToolTip(tr("Font size"));
@@ -928,6 +978,7 @@ void MainWindow::updateColorButton()
         m_widthBox->setValue(ToolOptions::instance().penWidth);
     }
     m_widthBox->blockSignals(false);
+    if (m_menuButton) layoutHeader();
 }
 
 void MainWindow::chooseToolColor()
@@ -1046,6 +1097,7 @@ bool MainWindow::quitAll()
     saveSession();
     g_quitting = true;
     for (MainWindow* w : all) w->close();
+    g_quitting = false;
     return true;
 }
 

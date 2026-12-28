@@ -59,6 +59,9 @@ public:
     static bool readColors(const QString& path, ThemeLook* look);
     // `[font] base-size` of an Omarchy shell.toml as a scale, or 0 if it doesn't set one.
     static qreal readTextScale(const QString& path);
+    // Returns a scalable monospace family for `requested` (or fontconfig's "monospace" if empty).
+    // Non-scalable bitmap fonts (e.g. Terminus .otb) fall back to a scalable monospace font.
+    static QString resolveFontFamily(const QString& requested = {});
 
 signals:
     void changed();
@@ -83,10 +86,15 @@ private:
     QTemporaryDir m_images;   // see omarchyStyleSheet
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
+    QTimer m_swapRetry;
+    int m_swapRetries = 0;
     QByteArray m_fontConfig;   // fonts.conf as last seen
     QProcess m_hyprctl;
+    QTimer m_hyprctlTimeout;
     bool m_askAgain = false;
     QProcess m_fcMatch;
+    QTimer m_fcMatchTimeout;
+    bool m_askFontAgain = false;
     QLocalSocket m_events;
     QTimer m_reconnect;
 };

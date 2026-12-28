@@ -63,6 +63,5 @@ private:
     DocumentView* m_view;
     QFileSystemWatcher* m_watcher;
     QTimer* m_reloadTimer;
-    QTimer* m_missingTimer;   // runs while the file is gone from disk
     bool m_signatureWarningShown = false;
 };

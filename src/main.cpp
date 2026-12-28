@@ -16,6 +16,8 @@
 #include <QUrl>
 #include <QtDebug>
 
+#include <cstring>
+
 namespace {
 QStringList toLocalPaths(const QStringList& args)
 {
@@ -74,6 +76,32 @@ void lookAndQuit(MainWindow* w)
 
 int main(int argc, char** argv)
 {
+    // QApplication aborts with no display before seeing --help or --version.
+    bool headlessInfo = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--") == 0) break;
+        if (std::strcmp(argv[i], "-h") == 0 || std::strcmp(argv[i], "--help") == 0 ||
+            std::strcmp(argv[i], "--help-all") == 0 || std::strcmp(argv[i], "-v") == 0 ||
+            std::strcmp(argv[i], "--version") == 0) {
+            headlessInfo = true;
+            break;
+        }
+    }
+    if (headlessInfo) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        qputenv("QT_QPA_PLATFORMTHEME", "generic");
+    } else if (qEnvironmentVariableIsSet("OMARCHY_LOOK_SCREENSHOT") &&
+               qEnvironmentVariable("QT_QPA_PLATFORM") == QLatin1String("offscreen")) {
+        // `omarchy agent look app` isolates HOME for --theme captures, but inherits
+        // QT_QPA_PLATFORMTHEME=qtengine and XDG_CONFIG_HOME from the user's session.
+        qunsetenv("QT_QPA_PLATFORMTHEME");
+        const QByteArray home = qgetenv("HOME");
+        if (!home.isEmpty()) {
+            const QByteArray expected = home + "/.config";
+            if (qgetenv("XDG_CONFIG_HOME") != expected) qputenv("XDG_CONFIG_HOME", expected);
+        }
+    }
+
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("Waddle"));
     QApplication::setOrganizationName(QStringLiteral("Waddle"));

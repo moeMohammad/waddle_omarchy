@@ -4,6 +4,8 @@
 #include <QWidget>
 
 class QScrollArea;
+class QSpacerItem;
+class QVBoxLayout;
 
 // Every shortcut on a card over the window, as in Omarchy's own apps. Escape, ? or a click
 // outside the card closes it.
@@ -32,5 +34,7 @@ private:
 
     QVector<Group> m_groups;
     QWidget* m_card;
+    QVBoxLayout* m_cardLayout;
+    QSpacerItem* m_topSpacer;
     QScrollArea* m_scroll;
 };

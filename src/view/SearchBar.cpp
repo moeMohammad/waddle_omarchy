@@ -2,29 +2,31 @@
 
 #include "app/Settings.h"
 #include "omarchy/Icons.h"
+#include "omarchy/Theme.h"
 #include "tools/SearchController.h"
 
+#include <QEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QSpacerItem>
 #include <QTimer>
 #include <QToolButton>
 
 SearchBar::SearchBar(QWidget* parent) : QWidget(parent)
 {
-    auto* layout = new QHBoxLayout(this);
+    m_layout = new QHBoxLayout(this);
     setObjectName(QStringLiteral("searchBar"));
     setAttribute(Qt::WA_StyledBackground);
-    layout->setContentsMargins(8, 5, 8, 5);
-    layout->setSpacing(4);
     m_edit = new QLineEdit(this);
     m_edit->setPlaceholderText(tr("Find in document"));
     m_edit->setClearButtonEnabled(true);
-    m_edit->setMaximumWidth(360);
+    m_edit->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_label = new QLabel(this);
     m_label->setObjectName(QStringLiteral("dim"));
+    m_label->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
 
     auto* prevButton = new QToolButton(this);
     prevButton->setIcon(omarchyIcon("up"));
@@ -45,15 +47,19 @@ SearchBar::SearchBar(QWidget* parent) : QWidget(parent)
     auto* closeButton = new QToolButton(this);
     closeButton->setIcon(omarchyIcon("close"));
     closeButton->setToolTip(tr("Close (Esc)"));
+    m_iconButtons = {prevButton, nextButton, closeButton};
 
-    layout->addWidget(m_edit);
-    layout->addWidget(prevButton);
-    layout->addWidget(nextButton);
-    layout->addWidget(m_matchCase);
-    layout->addWidget(m_wholeWord);
-    layout->addSpacing(6);
-    layout->addWidget(m_label, 1);
-    layout->addWidget(closeButton);
+    m_layout->addWidget(m_edit, 1);
+    m_layout->addWidget(prevButton);
+    m_layout->addWidget(nextButton);
+    m_layout->addWidget(m_matchCase);
+    m_layout->addWidget(m_wholeWord);
+    m_labelGap = new QSpacerItem(0, 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_layout->addSpacerItem(m_labelGap);
+    m_layout->addWidget(m_label);
+    m_layout->addStretch(1);
+    m_layout->addWidget(closeButton);
+    scaleUi();
 
     m_debounce = new QTimer(this);
     m_debounce->setSingleShot(true);
@@ -143,4 +149,22 @@ void SearchBar::keyPressEvent(QKeyEvent* e)
         return;
     }
     QWidget::keyPressEvent(e);
+}
+
+void SearchBar::changeEvent(QEvent* e)
+{
+    QWidget::changeEvent(e);
+    if (e->type() == QEvent::StyleChange && m_edit) scaleUi();
+}
+
+void SearchBar::scaleUi()
+{
+    const ThemeLook& l = look();
+    m_layout->setContentsMargins(l.px(8), l.px(5), l.px(8), l.px(5));
+    m_layout->setSpacing(l.px(4));
+    m_edit->setMinimumWidth(l.px(72));
+    m_edit->setMaximumWidth(l.px(360));
+    for (QToolButton* b : std::as_const(m_iconButtons)) b->setIconSize(QSize(l.px(18), l.px(18)));
+    m_labelGap->changeSize(l.px(6), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
+    m_layout->invalidate();
 }

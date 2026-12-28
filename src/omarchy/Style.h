@@ -9,6 +9,7 @@ class OmarchyStyle : public QProxyStyle {
     Q_OBJECT
 public:
     OmarchyStyle();
+    void polish(QWidget* widget) override;
     void drawPrimitive(PrimitiveElement element, const QStyleOption* option, QPainter* painter,
                        const QWidget* widget) const override;
     int pixelMetric(PixelMetric metric, const QStyleOption* option, const QWidget* widget) const override;

@@ -1,22 +1,23 @@
 #include "AboutDialog.h"
 
+#include "omarchy/Theme.h"
+
 #include <mupdf/fitz/version.h>
 
 #include <QApplication>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QLabel>
 #include <QVBoxLayout>
 
 AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent)
 {
     setWindowTitle(tr("About Waddle"));
-    auto* layout = new QVBoxLayout(this);
-    layout->setSpacing(10);
+    m_layout = new QVBoxLayout(this);
 
-    auto* icon = new QLabel(this);
-    icon->setPixmap(QApplication::windowIcon().pixmap(128));
-    icon->setAlignment(Qt::AlignCenter);
-    layout->addWidget(icon);
+    m_icon = new QLabel(this);
+    m_icon->setAlignment(Qt::AlignCenter);
+    m_layout->addWidget(m_icon);
 
     auto* text = new QLabel(this);
     text->setTextFormat(Qt::RichText);
@@ -29,9 +30,31 @@ AboutDialog::AboutDialog(QWidget* parent) : QDialog(parent)
                      "<p><small>Built with <a href=\"https://mupdf.com\">MuPDF</a> %2 (© Artifex Software, AGPL-3.0)"
                      "<br>and <a href=\"https://www.qt.io\">Qt</a> %3 (LGPL-3.0).</small></p>")
                       .arg(QStringLiteral(WADDLE_VERSION), QStringLiteral(FZ_VERSION), QString::fromLatin1(qVersion())));
-    layout->addWidget(text);
+    m_layout->addWidget(text);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    layout->addWidget(buttons);
+    m_layout->addWidget(buttons);
+
+    scaleUi();
+}
+
+bool AboutDialog::event(QEvent* e)
+{
+    if (e->type() == QEvent::DevicePixelRatioChange && m_icon) scaleUi();
+    return QDialog::event(e);
+}
+
+void AboutDialog::changeEvent(QEvent* e)
+{
+    QDialog::changeEvent(e);
+    if (e->type() == QEvent::StyleChange && m_icon) scaleUi();
+}
+
+void AboutDialog::scaleUi()
+{
+    const ThemeLook& l = look();
+    m_layout->setSpacing(l.px(10));
+    const int size = l.px(128);
+    m_icon->setPixmap(QApplication::windowIcon().pixmap(QSize(size, size), devicePixelRatioF()));
 }

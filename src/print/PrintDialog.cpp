@@ -9,6 +9,7 @@
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDir>
+#include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -24,6 +25,7 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QScreen>
 #include <QSpinBox>
 #include <QStandardPaths>
 #include <QThreadPool>
@@ -67,6 +69,22 @@ QString paperSizeLabel(const QPageSize& ps)
     return QStringLiteral("%1 × %2 mm").arg(qRound(mm.width())).arg(qRound(mm.height()));
 }
 
+// Shrinks cleanly when space is tight so sheet metadata never pushes the dialog wider than the screen.
+class SheetInfoLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setPen(palette().color(foregroundRole()));
+        p.drawText(contentsRect(), int(Qt::AlignLeft | Qt::AlignVCenter),
+                   fontMetrics().elidedText(text(), Qt::ElideRight, contentsRect().width()));
+    }
+};
+
 } // namespace
 
 // Async single-page live print preview canvas. Renders only the visible page on a worker thread,
@@ -76,7 +94,7 @@ class PrintPreviewCanvas : public QWidget {
 public:
     explicit PrintPreviewCanvas(QWidget* parent = nullptr) : QWidget(parent)
     {
-        setMinimumSize(360, 420);
+        setMinimumSize(look().px(220), look().px(260));
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setFocusPolicy(Qt::WheelFocus);
     }
@@ -116,6 +134,15 @@ signals:
     void wheelPageStep(int delta);
 
 protected:
+    void changeEvent(QEvent* e) override
+    {
+        QWidget::changeEvent(e);
+        if (e->type() == QEvent::StyleChange || e->type() == QEvent::PaletteChange) {
+            setMinimumSize(look().px(220), look().px(260));
+            update();
+        }
+    }
+
     void resizeEvent(QResizeEvent* e) override
     {
         QWidget::resizeEvent(e);
@@ -170,7 +197,9 @@ protected:
             p.drawImage(toPx.mapRect(m_placement.destPt), m_image);
             p.restore();
         } else {
-            p.setPen(QColor(130, 130, 130));
+            QColor ink = look().light ? look().secondary() : look().darkBackground;
+            ink.setAlpha(160);
+            p.setPen(ink);
             p.drawText(paperRect, Qt::AlignCenter,
                        m_failed ? tr("This page could not be rendered") : tr("Rendering preview…"));
         }
@@ -188,7 +217,7 @@ private:
 
     QRectF computePaperWidgetRect() const
     {
-        const double pad = 24.0;
+        const double pad = look().px(24);
         const double availW = width() - 2.0 * pad;
         const double availH = height() - 2.0 * pad;
         const double pw = m_placement.paperPt.width();
@@ -253,7 +282,6 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
     : QDialog(parent), m_doc(doc), m_initialPage(currentPage), m_title(title)
 {
     setWindowTitle(tr("Print — %1").arg(title));
-    resize(980, 680);
 
     const QRectF b = m_doc->pageBounds(0);
     m_autoLandscape = b.width() > b.height();
@@ -272,63 +300,59 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
     previewLayout->addWidget(m_canvas, 1);
 
     auto* navBar = new QWidget(previewPane);
-    auto* navLayout = new QHBoxLayout(navBar);
-    navLayout->setContentsMargins(12, 6, 12, 6);
-    navLayout->setSpacing(6);
+    m_navLayout = new QHBoxLayout(navBar);
 
-    m_sheetInfo = new QLabel(navBar);
+    m_sheetInfo = new SheetInfoLabel(navBar);
     m_sheetInfo->setObjectName(QStringLiteral("dim"));
-    navLayout->addWidget(m_sheetInfo);
-    navLayout->addStretch(1);
+    m_sheetInfo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    m_navLayout->addWidget(m_sheetInfo, 1);
 
     m_prevBtn = new QToolButton(navBar);
     m_prevBtn->setIcon(omarchyIcon("back"));
     m_prevBtn->setText(QStringLiteral("◀"));
     m_prevBtn->setToolTip(tr("Previous page"));
     connect(m_prevBtn, &QToolButton::clicked, this, [this] { setCurrentPreviewIndex(m_previewIndex - 1); });
-    navLayout->addWidget(m_prevBtn);
+    m_navLayout->addWidget(m_prevBtn);
 
     m_pageSpin = new QSpinBox(navBar);
     m_pageSpin->setMinimum(1);
     m_pageSpin->setAlignment(Qt::AlignRight);
-    m_pageSpin->setFixedWidth(look().px(76));
     connect(m_pageSpin, &QSpinBox::valueChanged, this, [this](int val) {
         if (!m_syncing) setCurrentPreviewIndex(val - 1);
     });
-    navLayout->addWidget(m_pageSpin);
+    m_navLayout->addWidget(m_pageSpin);
 
     m_pageTotalLabel = new QLabel(navBar);
-    navLayout->addWidget(m_pageTotalLabel);
+    m_navLayout->addWidget(m_pageTotalLabel);
 
     m_nextBtn = new QToolButton(navBar);
     m_nextBtn->setIcon(omarchyIcon("forward"));
     m_nextBtn->setText(QStringLiteral("▶"));
     m_nextBtn->setToolTip(tr("Next page"));
     connect(m_nextBtn, &QToolButton::clicked, this, [this] { setCurrentPreviewIndex(m_previewIndex + 1); });
-    navLayout->addWidget(m_nextBtn);
-
-    navLayout->addStretch(1);
+    m_navLayout->addWidget(m_nextBtn);
 
     auto* zoomOutBtn = new QToolButton(navBar);
     zoomOutBtn->setIcon(omarchyIcon("minus"));
     zoomOutBtn->setText(QStringLiteral("−"));
     zoomOutBtn->setToolTip(tr("Zoom out preview"));
     connect(zoomOutBtn, &QToolButton::clicked, m_canvas, &PrintPreviewCanvas::zoomOut);
-    navLayout->addWidget(zoomOutBtn);
+    m_navLayout->addWidget(zoomOutBtn);
 
     auto* zoomFitBtn = new QToolButton(navBar);
     zoomFitBtn->setIcon(omarchyIcon("fit"));
     zoomFitBtn->setText(tr("Fit"));
     zoomFitBtn->setToolTip(tr("Fit page in preview"));
     connect(zoomFitBtn, &QToolButton::clicked, m_canvas, &PrintPreviewCanvas::resetZoom);
-    navLayout->addWidget(zoomFitBtn);
+    m_navLayout->addWidget(zoomFitBtn);
 
     auto* zoomInBtn = new QToolButton(navBar);
     zoomInBtn->setIcon(omarchyIcon("plus"));
     zoomInBtn->setText(QStringLiteral("+"));
     zoomInBtn->setToolTip(tr("Zoom in preview"));
     connect(zoomInBtn, &QToolButton::clicked, m_canvas, &PrintPreviewCanvas::zoomIn);
-    navLayout->addWidget(zoomInBtn);
+    m_navLayout->addWidget(zoomInBtn);
+    m_navButtons = {m_prevBtn, m_nextBtn, zoomOutBtn, zoomFitBtn, zoomInBtn};
 
     previewLayout->addWidget(navBar);
     root->addWidget(previewPane, 1);
@@ -342,20 +366,15 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
     root->addWidget(divider);
 
     // ---- Right column: print settings sidebar ----
-    auto* sidebar = new QWidget(this);
-    sidebar->setFixedWidth(look().px(360));
-    auto* sideLayout = new QVBoxLayout(sidebar);
-    sideLayout->setContentsMargins(16, 16, 16, 16);
-    sideLayout->setSpacing(10);
+    m_sidebar = new QWidget(this);
+    m_sideLayout = new QVBoxLayout(m_sidebar);
 
-    auto* form = new QFormLayout();
-    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    form->setHorizontalSpacing(12);
-    form->setVerticalSpacing(10);
+    m_formLayout = new QFormLayout();
+    m_formLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 
-    m_destination = new QComboBox(sidebar);
+    m_destination = new QComboBox(m_sidebar);
     m_destination->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    m_destination->setMinimumContentsLength(18);
+    m_destination->setMinimumContentsLength(12);
     connect(m_destination, &QComboBox::currentIndexChanged, this, [this] {
         if (m_syncing) return;
         m_userPickedDestination = true;
@@ -364,14 +383,15 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
         m_printBtn->setText(isSaveAsPdf() ? tr("Save PDF…") : tr("Print"));
         updatePreview();
     });
-    form->addRow(tr("Destination:"), m_destination);
+    m_formLayout->addRow(tr("Destination:"), m_destination);
 
-    m_printerStatus = new QLabel(sidebar);
+    m_printerStatus = new QLabel(m_sidebar);
     m_printerStatus->setWordWrap(true);
+    m_printerStatus->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     m_printerStatus->setObjectName(QStringLiteral("dim"));
-    form->addRow(QString(), m_printerStatus);
+    m_formLayout->addRow(QString(), m_printerStatus);
 
-    m_pagesMode = new QComboBox(sidebar);
+    m_pagesMode = new QComboBox(m_sidebar);
     m_pagesMode->addItem(tr("All (%1)").arg(m_doc->pageCount()), 0);
     m_pagesMode->addItem(tr("Current page (%1)").arg(m_initialPage + 1), 1);
     m_pagesMode->addItem(tr("Custom"), 2);
@@ -381,24 +401,23 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
         updateSelectedPages(true);
         if (custom) m_customRange->setFocus();
     });
-    form->addRow(tr("Pages:"), m_pagesMode);
+    m_formLayout->addRow(tr("Pages:"), m_pagesMode);
 
-    m_customRange = new QLineEdit(sidebar);
+    m_customRange = new QLineEdit(m_sidebar);
     m_customRange->setPlaceholderText(tr("e.g. 1-3, 5"));
     m_customRange->hide();
     connect(m_customRange, &QLineEdit::textChanged, this, [this] { updateSelectedPages(false); });
-    form->addRow(QString(), m_customRange);
+    m_formLayout->addRow(QString(), m_customRange);
 
-    m_rangeError = new QLabel(sidebar);
+    m_rangeError = new QLabel(m_sidebar);
     m_rangeError->setWordWrap(true);
     m_rangeError->setObjectName(QStringLiteral("error"));
     m_rangeError->hide();
-    form->addRow(QString(), m_rangeError);
+    m_formLayout->addRow(QString(), m_rangeError);
 
-    auto* copiesRow = new QWidget(sidebar);
-    auto* copiesLayout = new QHBoxLayout(copiesRow);
-    copiesLayout->setContentsMargins(0, 0, 0, 0);
-    copiesLayout->setSpacing(10);
+    auto* copiesRow = new QWidget(m_sidebar);
+    m_copiesLayout = new QHBoxLayout(copiesRow);
+    m_copiesLayout->setContentsMargins(0, 0, 0, 0);
     m_copies = new QSpinBox(copiesRow);
     m_copies->setRange(1, 999);
     m_copies->setValue(1);
@@ -409,74 +428,80 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
         m_collate->setEnabled(c > 1);
         updateSheetInfo();
     });
-    copiesLayout->addWidget(m_copies);
-    copiesLayout->addWidget(m_collate);
-    copiesLayout->addStretch(1);
-    form->addRow(tr("Copies:"), copiesRow);
+    m_copiesLayout->addWidget(m_copies);
+    m_copiesLayout->addWidget(m_collate);
+    m_copiesLayout->addStretch(1);
+    m_formLayout->addRow(tr("Copies:"), copiesRow);
 
-    m_orientation = new QComboBox(sidebar);
+    m_orientation = new QComboBox(m_sidebar);
     m_orientation->addItem(tr("Auto"), int(DocumentPrinter::OrientationMode::Auto));
     m_orientation->addItem(tr("Portrait"), int(DocumentPrinter::OrientationMode::Portrait));
     m_orientation->addItem(tr("Landscape"), int(DocumentPrinter::OrientationMode::Landscape));
     connect(m_orientation, &QComboBox::currentIndexChanged, this, [this] { updatePreview(); });
-    form->addRow(tr("Orientation:"), m_orientation);
+    m_formLayout->addRow(tr("Orientation:"), m_orientation);
 
-    m_paperSize = new QComboBox(sidebar);
+    m_paperSize = new QComboBox(m_sidebar);
     connect(m_paperSize, &QComboBox::currentIndexChanged, this, [this] {
         if (!m_syncing) updatePreview();
     });
     connect(m_paperSize, &QComboBox::activated, this, [this] { m_userPickedPaper = true; });
-    form->addRow(tr("Paper size:"), m_paperSize);
+    m_formLayout->addRow(tr("Paper size:"), m_paperSize);
 
-    m_margins = new QComboBox(sidebar);
+    m_margins = new QComboBox(m_sidebar);
     m_margins->addItem(tr("Default"), 18.0);   // 0.25 in
     m_margins->addItem(tr("None"), 0.0);
     m_margins->addItem(tr("Normal (0.5 in)"), 36.0);
     m_margins->addItem(tr("Wide (1 in)"), 72.0);
     connect(m_margins, &QComboBox::currentIndexChanged, this, [this] { updatePreview(); });
-    form->addRow(tr("Margins:"), m_margins);
+    m_formLayout->addRow(tr("Margins:"), m_margins);
 
-    m_scale = new QComboBox(sidebar);
+    m_scale = new QComboBox(m_sidebar);
     m_scale->addItem(tr("Fit to page"), int(DocumentPrinter::ScaleMode::Fit));
     m_scale->addItem(tr("Actual size (100%)"), int(DocumentPrinter::ScaleMode::ActualSize));
     connect(m_scale, &QComboBox::currentIndexChanged, this, [this] { updatePreview(); });
-    form->addRow(tr("Scale:"), m_scale);
+    m_formLayout->addRow(tr("Scale:"), m_scale);
 
-    m_color = new QComboBox(sidebar);
+    m_color = new QComboBox(m_sidebar);
     m_color->addItem(tr("Color"), false);
     m_color->addItem(tr("Grayscale"), true);
     connect(m_color, &QComboBox::currentIndexChanged, this, [this] { updatePreview(); });
-    form->addRow(tr("Color:"), m_color);
+    m_formLayout->addRow(tr("Color:"), m_color);
 
-    m_duplex = new QComboBox(sidebar);
+    m_duplex = new QComboBox(m_sidebar);
     connect(m_duplex, &QComboBox::currentIndexChanged, this, [this] { updateSheetInfo(); });
-    m_duplexLabel = new QLabel(tr("Two-sided:"), sidebar);
-    form->addRow(m_duplexLabel, m_duplex);
+    m_duplexLabel = new QLabel(tr("Two-sided:"), m_sidebar);
+    m_formLayout->addRow(m_duplexLabel, m_duplex);
 
-    m_reverse = new QCheckBox(tr("Reverse page order"), sidebar);
+    m_reverse = new QCheckBox(tr("Reverse page order"), m_sidebar);
     connect(m_reverse, &QCheckBox::toggled, this, [this] { updateSelectedPages(true); });
-    form->addRow(QString(), m_reverse);
+    m_formLayout->addRow(QString(), m_reverse);
 
-    sideLayout->addLayout(form);
-    sideLayout->addStretch(1);
+    m_sideLayout->addLayout(m_formLayout);
+    m_sideLayout->addStretch(1);
 
-    auto* systemDlgBtn = new QPushButton(tr("System Print Dialog…"), sidebar);
+    auto* systemDlgBtn = new QPushButton(tr("System Print Dialog…"), m_sidebar);
     systemDlgBtn->setToolTip(tr("Open the system CUPS dialog for printer-specific driver options"));
     connect(systemDlgBtn, &QPushButton::clicked, this, &PrintDialog::onSystemDialogClicked);
-    sideLayout->addWidget(systemDlgBtn);
+    m_sideLayout->addWidget(systemDlgBtn);
 
-    auto* btnRow = new QHBoxLayout();
-    btnRow->setSpacing(8);
-    auto* cancelBtn = new QPushButton(tr("Cancel"), sidebar);
+    m_btnRow = new QHBoxLayout();
+    auto* cancelBtn = new QPushButton(tr("Cancel"), m_sidebar);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    m_printBtn = new QPushButton(tr("Print"), sidebar);
+    m_printBtn = new QPushButton(tr("Print"), m_sidebar);
     m_printBtn->setDefault(true);
     connect(m_printBtn, &QPushButton::clicked, this, &PrintDialog::onPrintClicked);
-    btnRow->addWidget(cancelBtn);
-    btnRow->addWidget(m_printBtn);
-    sideLayout->addLayout(btnRow);
+    m_btnRow->addWidget(cancelBtn);
+    m_btnRow->addWidget(m_printBtn);
+    m_sideLayout->addLayout(m_btnRow);
 
-    root->addWidget(sidebar);
+    root->addWidget(m_sidebar);
+    scaleUi();
+
+    const QScreen* scr = parent ? parent->screen() : screen();
+    const QSize avail = scr ? scr->availableGeometry().size() : QSize(1200, 800);
+    const int maxW = avail.width() >= 900 ? avail.width() - look().px(64) : 1100;
+    const int maxH = avail.height() >= 700 ? avail.height() - look().px(64) : 720;
+    resize(std::min(look().px(980), maxW), std::min(look().px(680), maxH));
 
     // Populate immediately from cache without waiting for CUPS, then refresh in the background.
     const QVector<DocumentPrinter::PrinterEntry> cached = DocumentPrinter::cachedPrinters();
@@ -497,6 +522,31 @@ PrintDialog::PrintDialog(const std::shared_ptr<Document>& doc, int currentPage, 
     // Initialize pages & jump preview to the page the user was reading.
     m_previewIndex = m_initialPage;
     updateSelectedPages(false);
+}
+
+void PrintDialog::changeEvent(QEvent* e)
+{
+    QDialog::changeEvent(e);
+    if (e->type() == QEvent::StyleChange && m_sidebar) scaleUi();
+}
+
+void PrintDialog::scaleUi()
+{
+    const ThemeLook& l = look();
+    const QSize iconSz(l.px(18), l.px(18));
+    for (QToolButton* b : std::as_const(m_navButtons)) b->setIconSize(iconSz);
+    m_destination->setIconSize(iconSz);
+    m_pageSpin->setFixedWidth(l.px(76));
+    m_sidebar->setFixedWidth(std::min(l.px(355), 520));
+    m_navLayout->setContentsMargins(l.px(12), l.px(6), l.px(12), l.px(6));
+    m_navLayout->setSpacing(l.px(6));
+    const int pad = l.px(14);
+    m_sideLayout->setContentsMargins(pad, pad, pad, pad);
+    m_sideLayout->setSpacing(l.px(10));
+    m_formLayout->setHorizontalSpacing(l.px(10));
+    m_formLayout->setVerticalSpacing(l.px(10));
+    m_copiesLayout->setSpacing(l.px(8));
+    m_btnRow->setSpacing(l.px(8));
 }
 
 QWidget* PrintDialog::previewWidget() const
@@ -704,7 +754,9 @@ void PrintDialog::updateSheetInfo()
     const int pages = int(m_selectedPages.size());
     const int sheets = m_copies->value() * (twoSided ? (pages + 1) / 2 : pages);
     const QString sheetsText = sheets == 1 ? tr("1 sheet") : tr("%1 sheets").arg(sheets);
-    m_sheetInfo->setText(QStringLiteral("%1 · %2 · %3").arg(paperSizeLabel(currentPageSize()), orientText, sheetsText));
+    const QString text = QStringLiteral("%1 · %2 · %3").arg(paperSizeLabel(currentPageSize()), orientText, sheetsText);
+    m_sheetInfo->setText(text);
+    m_sheetInfo->setToolTip(text);
 }
 
 bool PrintDialog::isSaveAsPdf() const

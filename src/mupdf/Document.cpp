@@ -84,17 +84,18 @@ QRectF boundPage(fz_context* ctx, fz_document* doc, int i, bool readLabel, QStri
 {
     fz_page* volatile page = nullptr;
     fz_rect r = fz_empty_rect;
+    fz_rect* volatile rp = &r;
     char buf[64] = "";
     fz_try(ctx)
     {
         page = fz_load_page(ctx, doc, i);
-        r = fz_bound_page(ctx, page);
+        *rp = fz_bound_page(ctx, page);
         if (readLabel) fz_page_label(ctx, page, buf, sizeof buf);
     }
     fz_always(ctx) { fz_drop_page(ctx, page); }
     fz_catch(ctx)
     {
-        r = fz_empty_rect;
+        *rp = fz_empty_rect;
         buf[0] = 0;
     }
     *label = QString::fromUtf8(buf);   // drops a byte order mark, which may be all there is
@@ -546,7 +547,7 @@ QString Document::pageText(int page, QVector<QuadF>* quads)
             if (!out.isEmpty()) out += QLatin1Char('\n');
             quads->append(toQ(line->first_char->quad));
             for (fz_stext_char* ch = line->first_char; ch; ch = ch->next) {
-                const char32_t c = ch->c < 32 ? QChar::ReplacementCharacter : char32_t(ch->c);
+                const char32_t c = ch->c < 32 ? char32_t(QChar::ReplacementCharacter) : char32_t(ch->c);
                 out += QString::fromUcs4(&c, 1);
                 addChar(quads->last(), ch->quad, line->dir);
             }
@@ -772,7 +773,7 @@ void Document::step(void (*fn)(fz_context*, pdf_document*), const char* name)
         dropCachesLocked();   // we don't know which page changed
     }
     for (auto& v : m_versions) ++v;
-    setModified(true);
+    setModified(canUndo());
     emit pageChanged(-1);
     emit undoStateChanged();
 }

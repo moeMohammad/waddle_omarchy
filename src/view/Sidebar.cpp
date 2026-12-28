@@ -8,6 +8,7 @@
 #include "render/PageCache.h"
 #include "render/RenderQueue.h"
 
+#include <QEvent>
 #include <QListView>
 #include <QListWidget>
 #include <QMenu>
@@ -148,8 +149,6 @@ Sidebar::Sidebar(std::shared_ptr<Document> doc, QWidget* parent)
     setObjectName(QStringLiteral("sidebar"));
     setDocumentMode(true);
     setUsesScrollButtons(false);
-    setMinimumWidth(150);
-    setIconSize(QSize(look().px(18), look().px(18)));
     // Four words don't fit side by side, so the tabs are icons.
     const auto addPane = [this](QWidget* pane, const char* icon, const QString& name) {
         const int i = addTab(pane, omarchyIcon(icon), QString());
@@ -215,6 +214,7 @@ Sidebar::Sidebar(std::shared_ptr<Document> doc, QWidget* parent)
     }
     if (reloadOutline()) setCurrentIndex(1);
     reloadBookmarks();
+    scaleUi();
 
     connect(m_thumbs, &QListView::clicked, this, [this](const QModelIndex& i) { emit pageActivated(i.row()); });
     connect(m_outline, &QTreeView::clicked, this, [this](const QModelIndex& i) {
@@ -264,6 +264,23 @@ bool Sidebar::reloadOutline()
         m_outline->expandToDepth(0);
     }
     return !items.isEmpty();
+}
+
+void Sidebar::changeEvent(QEvent* e)
+{
+    QTabWidget::changeEvent(e);
+    if (e->type() == QEvent::StyleChange && m_thumbs) scaleUi();
+}
+
+void Sidebar::scaleUi()
+{
+    const ThemeLook& l = look();
+    setIconSize(QSize(l.px(18), l.px(18)));
+    m_thumbs->setSpacing(l.px(6));
+    m_thumbs->doItemsLayout();
+    tabBar()->ensurePolished();
+    tabBar()->updateGeometry();
+    setMinimumWidth(std::max(l.px(180), tabBar()->sizeHint().width() + 2));
 }
 
 void Sidebar::setCurrentPage(int page)
