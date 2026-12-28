@@ -1,0 +1,54 @@
+# Builds Waddle and runs its tests on Arch Linux, which Omarchy is based on.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', 'LICENSE']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      # Fonts and fontconfig: the tests draw text. CUPS: Qt's print support loads it.
+      - name: Install dependencies
+        run: >-
+          pacman -Syu --noconfirm --needed
+          git cmake qt6-base qt6-svg qt6-wayland libcups
+          fontconfig ttf-dejavu ttf-jetbrains-mono-nerd desktop-file-utils appstream
+
+      - uses: actions/checkout@v7
+
+      # Static libraries, so they are tied to the compiler only loosely. A new MuPDF version
+      # makes a new cache.
+      - name: Cache MuPDF
+        uses: actions/cache@v6
+        with:
+          path: third_party/mupdf
+          key: mupdf-${{ hashFiles('mupdf-version.txt', 'packaging/build-mupdf.sh') }}-arch
+
+      - name: Build
+        run: |
+          ./packaging/build-mupdf.sh
+          cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build -j"$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Check the desktop entry
+        run: |
+          desktop-file-validate build/io.github.moeMohammad.Waddle.desktop
+          appstreamcli validate --no-net data/io.github.moeMohammad.Waddle.metainfo.xml

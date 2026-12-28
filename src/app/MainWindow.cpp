@@ -1,0 +1,1095 @@
+#include "MainWindow.h"
+
+#include "app/AboutDialog.h"
+#include "app/HelpOverlay.h"
+#include "app/PreferencesDialog.h"
+#include "app/StartPage.h"
+#include "mupdf/Document.h"
+#include "omarchy/Icons.h"
+#include "omarchy/Theme.h"
+#include "present/PresentationWindow.h"
+#include "tools/AnnotationController.h"
+#include "view/DocumentTab.h"
+#include "view/DocumentView.h"
+
+#include <QActionGroup>
+#include <QApplication>
+#include <QCloseEvent>
+#include <QColorDialog>
+#include <QComboBox>
+#include <QCompleter>
+#include <QDoubleSpinBox>
+#include <QDragEnterEvent>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMimeData>
+#include <QPainter>
+#include <QScreen>
+#include <QShortcut>
+#include <QStackedWidget>
+#include <QTabWidget>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QWindow>
+
+#include <algorithm>
+
+namespace {
+QList<MainWindow*> g_windows;
+bool g_saveSessions = true;
+bool g_quitting = false;   // Quit already asked about unsaved work and saved the session
+
+// Below these widths (at the default text size) the tools fold into one button, and the zoom
+// box goes. Half a laptop screen is a common size in a tiling window manager.
+constexpr int kAllToolsWidth = 860;
+constexpr int kZoomBoxWidth = 460;
+
+// A label that shortens its text instead of forcing the window to be wide enough for it.
+class ElidedLabel : public QLabel {
+public:
+    using QLabel::QLabel;
+    QSize minimumSizeHint() const override { return {0, QLabel::minimumSizeHint().height()}; }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter p(this);
+        p.setPen(palette().color(foregroundRole()));
+        p.drawText(contentsRect(), int(Qt::AlignLeft | Qt::AlignVCenter),
+                   fontMetrics().elidedText(text(), Qt::ElideMiddle, contentsRect().width()));
+    }
+};
+
+// Tab and menu texts use & to mark a shortcut letter.
+QString escapeAmpersands(QString text) { return text.replace(QLatin1String("&"), QLatin1String("&&")); }
+
+const char* kOpenFilter = QT_TRANSLATE_NOOP("MainWindow",
+    "Documents (*.pdf *.epub *.xps *.oxps *.cbz *.fb2 *.mobi *.svg);;PDF documents (*.pdf);;All files (*)");
+}
+
+QList<MainWindow*> MainWindow::windows() { return g_windows; }
+
+MainWindow::MainWindow()
+{
+    g_windows.append(this);
+    setAttribute(Qt::WA_DeleteOnClose);
+    setWindowTitle(QStringLiteral("Waddle"));
+    setAcceptDrops(true);
+
+    m_tabs = new QTabWidget(this);
+    m_tabs->setTabsClosable(true);
+    m_tabs->setMovable(true);
+    m_tabs->setDocumentMode(true);
+    m_tabs->setElideMode(Qt::ElideMiddle);
+    m_tabs->setTabBarAutoHide(true);   // the header names a single document
+    m_start = new StartPage(this);
+    connect(m_start, &StartPage::openRequested, this, &MainWindow::openDialog);
+    connect(m_start, &StartPage::fileActivated, this, [this](const QString& path) { openFile(path); });
+    m_pages = new QStackedWidget(this);
+    m_pages->addWidget(m_start);
+    m_pages->addWidget(m_tabs);
+
+    createActions();
+    createMenus();
+
+    auto* central = new QWidget(this);
+    auto* layout = new QVBoxLayout(central);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(createHeader());
+    layout->addWidget(m_pages, 1);
+    setCentralWidget(central);
+
+    m_toast = new QLabel(this);
+    m_toast->setObjectName(QStringLiteral("toast"));
+    m_toast->setTextFormat(Qt::PlainText);
+    m_toast->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_toast->hide();
+    m_toastTimer = new QTimer(this);
+    m_toastTimer->setSingleShot(true);
+    connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
+
+    connect(m_tabs, &QTabWidget::tabCloseRequested, this, [this](int i) { closeTab(i); });
+    connect(m_tabs, &QTabWidget::currentChanged, this, &MainWindow::onCurrentTabChanged);
+
+    if (!restoreGeometry(Settings::windowGeometry())) resize(1200, 900);
+    updateActions();
+}
+
+MainWindow::~MainWindow()
+{
+    g_windows.removeAll(this);
+}
+
+// ---------------------------------------------------------------- actions & menus
+
+void MainWindow::createActions()
+{
+    // `icon` is only for actions with a button in the header. Omarchy's menus have no icons.
+    auto make = [this](const QString& text, const char* icon, const QKeySequence& key, auto slot) {
+        auto* a = new QAction(text, this);
+        if (icon) a->setIcon(omarchyIcon(icon));
+        a->setIconVisibleInMenu(false);
+        a->setShortcut(key);
+        connect(a, &QAction::triggered, this, slot);
+        addAction(a);
+        return a;
+    };
+    auto withView = [this](auto fn) {
+        return [this, fn] {
+            if (auto* t = currentTab()) fn(t->view());
+        };
+    };
+
+    m_open = make(tr("&Open…"), nullptr, QKeySequence::Open, &MainWindow::openDialog);
+    m_save = make(tr("&Save"), "save", QKeySequence::Save, [this] {
+        if (auto* t = currentTab()) t->save();
+    });
+    m_saveAs = make(tr("Save &As…"), nullptr, QKeySequence::SaveAs, [this] {
+        if (auto* t = currentTab()) {
+            t->saveAs();
+            updateTabTitle(t);
+        }
+    });
+    m_closeTabAct = make(tr("&Close Tab"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_W),
+                         [this] { closeTab(m_tabs->currentIndex()); });
+    m_reopenAct = make(tr("&Reopen Closed Tab"), nullptr,
+                       QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T), &MainWindow::reopenClosedTab);
+    m_exportAnnots = make(tr("&Export Annotations…"), nullptr, QKeySequence(), [this] {
+        if (auto* t = currentTab()) t->exportAnnotations();
+    });
+    m_print = make(tr("&Print…"), nullptr, QKeySequence::Print, [this] {
+        if (auto* t = currentTab()) t->print();
+    });
+    m_quit = make(tr("&Quit"), nullptr, QKeySequence(), [] { quitAll(); });
+    m_quit->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Q), QKeySequence(Qt::Key_Q)});
+
+    m_undo = make(tr("&Undo"), nullptr, QKeySequence::Undo, [this] {
+        if (auto* t = currentTab()) t->document()->undo();
+    });
+    m_redo = make(tr("&Redo"), nullptr, QKeySequence(), [this] {
+        if (auto* t = currentTab()) t->document()->redo();
+    });
+    m_redo->setShortcuts({QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), QKeySequence(Qt::CTRL | Qt::Key_Y)});
+    m_copy = make(tr("&Copy"), nullptr, QKeySequence::Copy, withView([](DocumentView* v) { v->copySelection(); }));
+    m_selectAll = make(tr("Select &All Text on Page"), nullptr, QKeySequence::SelectAll,
+                       withView([](DocumentView* v) { v->selectAll(); }));
+    m_find = make(tr("&Find…"), "search", QKeySequence::Find, [this] {
+        if (auto* t = currentTab()) t->showSearch();
+    });
+    m_find->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_F), QKeySequence(Qt::Key_Slash)});
+    m_findNext = make(tr("Find &Next"), nullptr, QKeySequence(Qt::Key_F3), [this] {
+        if (auto* t = currentTab()) t->findNext();
+    });
+    m_findPrev = make(tr("Find &Previous"), nullptr, QKeySequence(Qt::SHIFT | Qt::Key_F3), [this] {
+        if (auto* t = currentTab()) t->findPrevious();
+    });
+    m_deleteAnnot = make(tr("&Delete Annotation"), nullptr, QKeySequence(),
+                         withView([](DocumentView* v) { v->annotations()->deleteSelected(); }));
+
+    m_zoomIn = make(tr("Zoom &In"), nullptr, QKeySequence(),
+                    withView([](DocumentView* v) { v->zoomIn(); }));
+    // Not QKeySequence::ZoomIn as well: that is Ctrl++ again, and a doubled shortcut never triggers.
+    m_zoomIn->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Equal), QKeySequence(Qt::CTRL | Qt::Key_Plus)});
+    m_zoomOut = make(tr("Zoom &Out"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_Minus),
+                     withView([](DocumentView* v) { v->zoomOut(); }));
+    m_zoomReset = make(tr("&Actual Size"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_0),
+                       withView([](DocumentView* v) { v->setZoom(1.0); }));
+    m_fitWidth = make(tr("Fit &Width"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_1),
+                      withView([](DocumentView* v) { v->setZoomMode(DocumentView::ZoomMode::FitWidth); }));
+    m_fitPage = make(tr("Fit &Page"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_2),
+                     withView([](DocumentView* v) { v->setZoomMode(DocumentView::ZoomMode::FitPage); }));
+    m_rotateCw = make(tr("Rotate &Right"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_R),
+                      withView([](DocumentView* v) { v->rotateBy(90); }));
+    m_rotateCcw = make(tr("Rotate &Left"), nullptr,
+                       QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_R), withView([](DocumentView* v) { v->rotateBy(-90); }));
+    m_dark = make(tr("&Dark Pages"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_D),
+                  [this](bool on) {
+                      Settings::setDarkMode(on);
+                      for (MainWindow* w : g_windows) {
+                          w->m_dark->setChecked(on);
+                          for (int i = 0; i < w->m_tabs->count(); ++i) w->tabAt(i)->view()->setDarkMode(on);
+                      }
+                  });
+    m_dark->setCheckable(true);
+    m_dark->setChecked(Settings::darkMode());
+    m_sidebar = make(tr("Show &Sidebar"), "sidebar",
+                     QKeySequence(Qt::Key_F4), [this](bool on) {
+                         if (auto* t = currentTab()) t->setSidebarVisible(on);
+                     });
+    m_sidebar->setCheckable(true);
+    m_sidebar->setChecked(true);
+    m_fullScreen = make(tr("&Full Screen"), nullptr, QKeySequence(Qt::Key_F11), &MainWindow::toggleFullScreen);
+    m_fullScreen->setCheckable(true);
+    m_presentStart = make(tr("&Present from Start"), "present",
+                          QKeySequence(Qt::Key_F5), [this] { startPresentation(false); });
+    m_presentCurrent = make(tr("Present from &Current Page"), nullptr,
+                            QKeySequence(Qt::SHIFT | Qt::Key_F5), [this] { startPresentation(true); });
+
+    m_twoPage = make(tr("&Two Pages"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_3), [this](bool on) {
+        if (auto* t = currentTab()) t->view()->setTwoPage(on);
+    });
+    m_twoPage->setCheckable(true);
+
+    m_goTo = make(tr("&Go to Page…"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_G), [this] {
+        m_pageEdit->setFocus();
+        m_pageEdit->selectAll();
+    });
+    m_goBack = make(tr("&Back"), nullptr, QKeySequence(Qt::ALT | Qt::Key_Left),
+                    withView([](DocumentView* v) { v->goBack(); }));
+    m_goForward = make(tr("&Forward"), nullptr, QKeySequence(Qt::ALT | Qt::Key_Right),
+                       withView([](DocumentView* v) { v->goForward(); }));
+    m_bookmark = make(tr("Toggle &Bookmark"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_B), [this] {
+        if (auto* t = currentTab()) t->toggleBookmark();
+    });
+    m_nextPage = make(tr("&Next Page"), nullptr, QKeySequence(), withView([](DocumentView* v) { v->nextPage(); }));
+    m_prevPage = make(tr("&Previous Page"), nullptr, QKeySequence(),
+                      withView([](DocumentView* v) { v->previousPage(); }));
+    m_firstPage = make(tr("&First Page"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_Home),
+                       withView([](DocumentView* v) { v->jumpToPage(0); }));
+    m_lastPage = make(tr("&Last Page"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_End),
+                      withView([](DocumentView* v) { v->jumpToPage(v->document()->pageCount() - 1); }));
+    m_nextTab = make(tr("Next &Tab"), nullptr, QKeySequence(), [this] {
+        if (m_tabs->count()) m_tabs->setCurrentIndex((m_tabs->currentIndex() + 1) % m_tabs->count());
+    });
+    m_nextTab->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Tab), QKeySequence(Qt::CTRL | Qt::Key_PageDown)});
+    m_prevTab = make(tr("Previous T&ab"), nullptr, QKeySequence(), [this] {
+        if (m_tabs->count()) m_tabs->setCurrentIndex((m_tabs->currentIndex() - 1 + m_tabs->count()) % m_tabs->count());
+    });
+    m_prevTab->setShortcuts({QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Tab), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Backtab),
+                             QKeySequence(Qt::CTRL | Qt::Key_PageUp)});
+    for (int i = 1; i <= 9; ++i) {
+        auto* a = new QAction(this);
+        a->setShortcut(QKeySequence(Qt::ALT | Qt::Key(Qt::Key_0 + i)));
+        connect(a, &QAction::triggered, this, [this, i] { m_tabs->setCurrentIndex(i - 1); });
+        addAction(a);
+    }
+
+    m_preferences = make(tr("&Preferences…"), nullptr, QKeySequence(Qt::CTRL | Qt::Key_Comma),
+                         &MainWindow::showPreferences);
+    m_shortcuts = make(tr("&Keyboard Shortcuts"), nullptr, QKeySequence(), &MainWindow::showShortcuts);
+    m_shortcuts->setShortcuts({QKeySequence(Qt::Key_Question), QKeySequence(Qt::Key_F1)});
+    m_about = make(tr("&About Waddle"), nullptr, QKeySequence(), &MainWindow::showAbout);
+
+    // Tools
+    m_toolGroup = new QActionGroup(this);
+    struct ToolDef {
+        ToolMode mode;
+        QString text;
+        const char* icon;
+        Qt::Key key;
+    };
+    const ToolDef tools[] = {
+        {ToolMode::Browse, tr("&Hand (Pan)"), "hand", Qt::Key_unknown},
+        {ToolMode::Select, tr("&Select"), "select", Qt::Key_S},
+        {ToolMode::Highlight, tr("&Highlight"), "highlight", Qt::Key_H},
+        {ToolMode::Underline, tr("&Underline"), "underline", Qt::Key_U},
+        {ToolMode::StrikeOut, tr("S&trike Out"), "strike", Qt::Key_K},
+        {ToolMode::Note, tr("&Note"), "note", Qt::Key_N},
+        {ToolMode::FreeText, tr("&Text Box"), "text", Qt::Key_T},
+        {ToolMode::Pen, tr("&Pen"), "pen", Qt::Key_P},
+        {ToolMode::Eraser, tr("&Eraser"), "eraser", Qt::Key_E},
+    };
+    for (const ToolDef& d : tools) {
+        auto* a = new QAction(omarchyIcon(d.icon), d.text, this);
+        a->setIconVisibleInMenu(false);
+        a->setCheckable(true);
+        if (d.key != Qt::Key_unknown) {
+            a->setShortcut(QKeySequence(d.key));
+            a->setToolTip(QStringLiteral("%1 (%2)").arg(QString(d.text).remove('&'), QKeySequence(d.key).toString()));
+        }
+        a->setData(int(d.mode));
+        m_toolGroup->addAction(a);
+        m_toolActions.insert(int(d.mode), a);
+        addAction(a);
+        const ToolMode mode = d.mode;
+        connect(a, &QAction::triggered, this, [this, mode] { setTool(mode); });
+    }
+    m_toolActions.value(int(ToolMode::Select))->setChecked(true);
+}
+
+void MainWindow::createMenus()
+{
+    m_menu = new QMenu(this);
+    QMenu* file = m_menu->addMenu(tr("&File"));
+    file->addAction(m_open);
+    m_recentMenu = file->addMenu(tr("Open &Recent"));
+    m_recentMenu->setToolTipsVisible(true);   // the full path
+    connect(m_recentMenu, &QMenu::aboutToShow, this, &MainWindow::updateRecentMenu);
+    file->addSeparator();
+    file->addAction(m_save);
+    file->addAction(m_saveAs);
+    file->addSeparator();
+    file->addAction(m_closeTabAct);
+    file->addAction(m_reopenAct);
+    file->addSeparator();
+    file->addAction(m_exportAnnots);
+    file->addAction(m_print);
+    file->addSeparator();
+    file->addAction(m_quit);
+
+    QMenu* edit = m_menu->addMenu(tr("&Edit"));
+    edit->addAction(m_undo);
+    edit->addAction(m_redo);
+    edit->addSeparator();
+    edit->addAction(m_copy);
+    edit->addAction(m_selectAll);
+    edit->addAction(m_deleteAnnot);
+    edit->addSeparator();
+    edit->addAction(m_find);
+    edit->addAction(m_findNext);
+    edit->addAction(m_findPrev);
+    edit->addSeparator();
+    edit->addAction(m_preferences);
+
+    QMenu* view = m_menu->addMenu(tr("&View"));
+    view->addAction(m_zoomIn);
+    view->addAction(m_zoomOut);
+    view->addAction(m_zoomReset);
+    view->addAction(m_fitWidth);
+    view->addAction(m_fitPage);
+    view->addAction(m_twoPage);
+    view->addSeparator();
+    view->addAction(m_rotateCw);
+    view->addAction(m_rotateCcw);
+    view->addSeparator();
+    view->addAction(m_dark);
+    view->addAction(m_sidebar);
+    view->addAction(m_fullScreen);
+    view->addSeparator();
+    view->addAction(m_presentStart);
+    view->addAction(m_presentCurrent);
+
+    QMenu* go = m_menu->addMenu(tr("&Go"));
+    go->addAction(m_goBack);
+    go->addAction(m_goForward);
+    go->addSeparator();
+    go->addAction(m_goTo);
+    go->addAction(m_bookmark);
+    go->addSeparator();
+    go->addAction(m_prevPage);
+    go->addAction(m_nextPage);
+    go->addAction(m_firstPage);
+    go->addAction(m_lastPage);
+    go->addSeparator();
+    go->addAction(m_prevTab);
+    go->addAction(m_nextTab);
+
+    QMenu* tools = m_menu->addMenu(tr("&Tools"));
+    for (QAction* a : m_toolGroup->actions()) tools->addAction(a);
+    tools->addSeparator();
+    tools->addAction(tr("Annotation &Color…"), this, &MainWindow::chooseToolColor);
+
+    QMenu* help = m_menu->addMenu(tr("&Help"));
+    help->addAction(m_shortcuts);
+    help->addAction(m_about);
+}
+
+QWidget* MainWindow::createHeader()
+{
+    auto* header = new QFrame(this);
+    header->setObjectName(QStringLiteral("header"));
+    auto* row = new QHBoxLayout(header);
+    row->setContentsMargins(8, 5, 8, 5);
+    row->setSpacing(2);
+    auto button = [this, header](QAction* action) {
+        auto* b = new QToolButton(header);
+        b->setDefaultAction(action);
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        b->setFocusPolicy(Qt::NoFocus);
+        m_iconButtons.append(b);
+        return b;
+    };
+    auto line = [header] {
+        auto* l = new QWidget(header);
+        l->setObjectName(QStringLiteral("headerLine"));
+        l->setAttribute(Qt::WA_StyledBackground);
+        l->setFixedSize(1, 18);
+        return l;
+    };
+
+    m_sidebarButton = button(m_sidebar);
+    row->addWidget(m_sidebarButton);
+    row->addSpacing(6);
+    m_title = new ElidedLabel(header);
+    m_title->setObjectName(QStringLiteral("title"));
+    m_title->setTextFormat(Qt::PlainText);
+    row->addWidget(m_title, 1);
+    m_readOnly = new QLabel(tr("Read-only"), header);
+    m_readOnly->setObjectName(QStringLiteral("dim"));
+    m_readOnly->setToolTip(tr("Only PDF documents can be annotated and saved"));
+    row->addWidget(m_readOnly);
+    m_saveButton = button(m_save);   // there only while something is unsaved
+    row->addWidget(m_saveButton);
+    row->addSpacing(6);
+
+    m_pageEdit = new QLineEdit(header);
+    m_pageEdit->setObjectName(QStringLiteral("pageEdit"));
+    m_pageEdit->setAlignment(Qt::AlignRight);
+    m_pageEdit->setToolTip(tr("Current page (Ctrl+G)"));
+    connect(m_pageEdit, &QLineEdit::returnPressed, this, [this] {
+        if (auto* t = currentTab()) {
+            const int page = t->document()->pageForLabel(m_pageEdit->text());
+            if (page >= 0) t->view()->jumpToPage(page);
+            t->view()->setFocus();
+            updatePageWidgets();
+        }
+    });
+    // Escape goes back to the page, here and in the zoom box.
+    auto leave = [this](QWidget* field) {
+        auto* esc = new QShortcut(QKeySequence(Qt::Key_Escape), field, nullptr, nullptr, Qt::WidgetWithChildrenShortcut);
+        connect(esc, &QShortcut::activated, this, [this] {
+            if (auto* t = currentTab()) t->view()->setFocus();
+            updatePageWidgets();
+            updateZoomWidgets();
+        });
+    };
+    leave(m_pageEdit);
+    m_pageCount = new QLabel(header);
+    m_pageCount->setObjectName(QStringLiteral("dim"));
+
+    m_zoomBox = new QComboBox(header);
+    m_zoomBox->setObjectName(QStringLiteral("zoomBox"));
+    m_zoomBox->setEditable(true);
+    m_zoomBox->setInsertPolicy(QComboBox::NoInsert);
+    m_zoomBox->addItem(tr("Fit Width"), -1);
+    m_zoomBox->addItem(tr("Fit Page"), -2);
+    for (int z : {50, 75, 100, 125, 150, 200, 300, 400}) m_zoomBox->addItem(QStringLiteral("%1%").arg(z));
+    // Complete only the names. Qt's own completer also turns a typed 20 into 200%.
+    auto* completer = new QCompleter({tr("Fit Width"), tr("Fit Page")}, m_zoomBox);
+    completer->setCompletionMode(QCompleter::InlineCompletion);
+    completer->setCaseSensitivity(Qt::CaseInsensitive);
+    m_zoomBox->setCompleter(completer);
+    m_zoomBox->setToolTip(tr("Zoom"));
+    auto applyZoom = [this] {
+        auto* t = currentTab();
+        if (!t) return;
+        const QString text = m_zoomBox->currentText();
+        const int idx = m_zoomBox->findText(text);
+        const int data = idx >= 0 ? m_zoomBox->itemData(idx).toInt() : 0;
+        if (data == -1) t->view()->setZoomMode(DocumentView::ZoomMode::FitWidth);
+        else if (data == -2) t->view()->setZoomMode(DocumentView::ZoomMode::FitPage);
+        else {
+            QString num = text;
+            num.remove('%');
+            bool ok = false;
+            const double z = num.trimmed().toDouble(&ok);
+            if (ok && z > 0) t->view()->setZoom(z / 100.0);
+        }
+        t->view()->setFocus();
+        updateZoomWidgets();
+    };
+    connect(m_zoomBox, &QComboBox::activated, this, applyZoom);
+    connect(m_zoomBox->lineEdit(), &QLineEdit::returnPressed, this, applyZoom);
+    leave(m_zoomBox);
+
+    // The tools, or in a narrow window one button that shows the tool in use.
+    m_toolRow = new QWidget(header);
+    auto* tools = new QHBoxLayout(m_toolRow);
+    tools->setContentsMargins(0, 0, 0, 0);
+    tools->setSpacing(2);
+    for (QAction* a : m_toolGroup->actions())
+        if (ToolMode(a->data().toInt()) != ToolMode::Browse) tools->addWidget(button(a));
+    m_toolButton = new QToolButton(header);
+    m_toolButton->setFocusPolicy(Qt::NoFocus);
+    m_toolButton->setPopupMode(QToolButton::InstantPopup);
+    m_toolButton->setToolTip(tr("Tools"));
+    auto* toolMenu = new QMenu(m_toolButton);
+    toolMenu->addActions(m_toolGroup->actions());
+    m_toolButton->setMenu(toolMenu);
+    m_iconButtons.append(m_toolButton);
+
+    m_colorButton = new QToolButton(header);
+    m_colorButton->setToolTip(tr("Annotation color"));
+    connect(m_colorButton, &QToolButton::clicked, this, &MainWindow::chooseToolColor);
+    m_colorButton->setFocusPolicy(Qt::NoFocus);
+    m_iconButtons.append(m_colorButton);
+
+    m_widthBox = new QDoubleSpinBox(header);
+    m_widthBox->setRange(0.5, 24);
+    m_widthBox->setSingleStep(0.5);
+    m_widthBox->setDecimals(1);
+    m_widthBox->setSuffix(tr(" pt"));
+    connect(m_widthBox, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+        if (currentTool() == ToolMode::FreeText) ToolOptions::instance().fontSize = v;
+        else ToolOptions::instance().penWidth = v;
+        Settings::saveToolOptions();
+        for (MainWindow* w : g_windows)
+            if (w != this) w->updateColorButton();   // here it would rewrite the number being typed
+    });
+
+    row->addWidget(m_widthBox);
+    row->addWidget(m_colorButton);
+    row->addWidget(m_toolRow);
+    row->addWidget(m_toolButton);
+    row->addSpacing(6);
+    m_toolLine = line();
+    row->addWidget(m_toolLine);
+    row->addSpacing(6);
+    row->addWidget(m_pageEdit);
+    row->addWidget(m_pageCount);
+    row->addSpacing(6);
+    row->addWidget(m_zoomBox);
+    row->addSpacing(6);
+    m_findLine = line();
+    row->addWidget(m_findLine);
+    row->addSpacing(6);
+    m_findButton = button(m_find);
+    row->addWidget(m_findButton);
+    m_presentButton = button(m_presentStart);
+    row->addWidget(m_presentButton);
+    m_menuButton = new QToolButton(header);
+    m_menuButton->setIcon(omarchyIcon("menu"));
+    m_menuButton->setToolTip(tr("Menu (F10)"));
+    m_menuButton->setFocusPolicy(Qt::NoFocus);
+    m_menuButton->setPopupMode(QToolButton::InstantPopup);
+    m_menuButton->setMenu(m_menu);
+    m_iconButtons.append(m_menuButton);
+    connect(new QShortcut(QKeySequence(Qt::Key_F10), this), &QShortcut::activated, m_menuButton,
+            &QToolButton::showMenu);
+    row->addWidget(m_menuButton);
+
+    setTabOrder(m_pageEdit, m_zoomBox);
+    updateColorButton();
+    scaleHeader();
+    return header;
+}
+
+// Icon buttons follow the text size.
+void MainWindow::scaleHeader()
+{
+    for (QToolButton* b : std::as_const(m_iconButtons)) b->setIconSize(QSize(look().px(18), look().px(18)));
+    updateColorButton();
+    layoutHeader();
+}
+
+void MainWindow::layoutHeader()
+{
+    const double wide = width() / look().textScale;
+    const bool has = currentTab();
+    const bool allTools = has && wide >= kAllToolsWidth;
+    m_toolRow->setVisible(allTools);
+    m_toolButton->setVisible(has && !allTools);
+    // An empty window needs only the menu.
+    for (QWidget* w : {static_cast<QWidget*>(m_sidebarButton), m_toolLine, static_cast<QWidget*>(m_pageEdit),
+                       static_cast<QWidget*>(m_pageCount), m_findLine, static_cast<QWidget*>(m_findButton),
+                       static_cast<QWidget*>(m_presentButton)})
+        w->setVisible(has);
+    m_zoomBox->setVisible(has && wide >= kZoomBoxWidth);
+}
+
+void MainWindow::resizeEvent(QResizeEvent* e)
+{
+    QMainWindow::resizeEvent(e);
+    layoutHeader();
+    placeToast();
+}
+
+void MainWindow::changeEvent(QEvent* e)
+{
+    QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::StyleChange && m_menuButton) scaleHeader();
+}
+
+// ---------------------------------------------------------------- messages & help
+
+// A short message in the corner. 0 ms: until the next one.
+void MainWindow::showMessage(const QString& text, int ms)
+{
+    m_toastTimer->stop();
+    m_toast->setText(text);
+    m_toast->setVisible(!text.isEmpty());
+    if (text.isEmpty()) return;
+    placeToast();
+    m_toast->raise();
+    if (ms > 0) m_toastTimer->start(ms);
+}
+
+void MainWindow::placeToast()
+{
+    const int margin = 12;
+    QSize size = m_toast->sizeHint();
+    size.setWidth(std::min(size.width(), width() - 2 * margin));
+    m_toast->setGeometry(QRect(QPoint(margin, height() - size.height() - margin), size));
+}
+
+void MainWindow::showShortcuts()
+{
+    const auto of = [](const QAction* a, const QString& text = {}) {
+        QStringList keys;
+        for (const QKeySequence& k : a->shortcuts())
+            if (k[0].key() != Qt::Key_Backtab) keys << k.toString(QKeySequence::NativeText);   // Shift+Tab again
+        return HelpOverlay::Shortcut{text.isEmpty() ? a->text().remove(QLatin1Char('&')).remove(QStringLiteral("…"))
+                                                    : text, keys};
+    };
+    QVector<HelpOverlay::Shortcut> tools;
+    for (const QAction* a : m_toolGroup->actions())
+        if (!a->shortcut().isEmpty()) tools << of(a);
+    new HelpOverlay(
+        {{tr("Reading"),
+          {{tr("Scroll"), {tr("Up"), tr("Down")}},
+           {tr("A screenful down or up"), {tr("Space"), tr("Shift+Space")}},
+           {tr("Next or previous page"), {tr("Right"), tr("Left")}},
+           {tr("First or last page"), {tr("Home"), tr("End")}},
+           of(m_goTo), of(m_goBack), of(m_goForward), of(m_bookmark), of(m_find), of(m_findNext), of(m_findPrev)}},
+         {tr("Tools"), tools},
+         {tr("View"),
+          {of(m_zoomIn), of(m_zoomOut), of(m_zoomReset), of(m_fitWidth), of(m_fitPage), of(m_twoPage),
+           of(m_rotateCw), of(m_rotateCcw), of(m_dark), of(m_sidebar, tr("Sidebar")), of(m_fullScreen),
+           of(m_presentStart), of(m_presentCurrent)}},
+         {tr("Document"),
+          {of(m_open), of(m_save), of(m_saveAs), of(m_print), of(m_undo), of(m_redo), of(m_copy),
+           of(m_selectAll, tr("Select all text on page"))}},
+         {tr("Window"),
+          {{tr("Menu"), {QStringLiteral("F10")}}, of(m_nextTab), of(m_prevTab), of(m_closeTabAct), of(m_reopenAct),
+           of(m_preferences), of(m_shortcuts), of(m_quit)}}},
+        this);
+}
+
+// ---------------------------------------------------------------- tabs
+
+DocumentTab* MainWindow::currentTab() const
+{
+    return qobject_cast<DocumentTab*>(m_tabs->currentWidget());
+}
+
+DocumentTab* MainWindow::tabAt(int index) const
+{
+    return qobject_cast<DocumentTab*>(m_tabs->widget(index));
+}
+
+int MainWindow::findTab(const QString& path) const
+{
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    for (int i = 0; i < m_tabs->count(); ++i)
+        if (QFileInfo(tabAt(i)->path()).canonicalFilePath() == canonical) return i;
+    return -1;
+}
+
+void MainWindow::openFiles(const QStringList& paths)
+{
+    for (const QString& p : paths) openFile(p);
+}
+
+MainWindow* MainWindow::windowWithFile(const QString& path)
+{
+    for (MainWindow* w : g_windows)
+        if (w->findTab(path) >= 0) return w;
+    return nullptr;
+}
+
+void MainWindow::openFromLauncher(const QStringList& paths, const QByteArray& token)
+{
+    auto* target = qobject_cast<MainWindow*>(QApplication::activeWindow());
+    if (!target && !g_windows.isEmpty()) target = g_windows.last();
+    const bool anyNew = std::any_of(paths.cbegin(), paths.cend(), [](const QString& p) { return !windowWithFile(p); });
+    if (!target || (Settings::openInNewWindow() && anyNew)) {
+        target = new MainWindow;
+        target->show();
+    }
+    target->openFiles(paths);
+    // A file that was already open may be in another window.
+    if (MainWindow* w = paths.isEmpty() ? nullptr : windowWithFile(paths.last())) target = w;
+    target->activateWithToken(token);
+}
+
+bool MainWindow::openFile(const QString& path, const Settings::FileState& state)
+{
+    if (!QFileInfo::exists(path)) {
+        showMessage(tr("File not found: %1").arg(path), 5000);
+        return false;
+    }
+    // Already open (in any window)? Switch to it.
+    for (MainWindow* w : g_windows) {
+        const int existing = w->findTab(path);
+        if (existing >= 0) {
+            w->m_tabs->setCurrentIndex(existing);
+            if (w != this) w->activateWindow();
+            return true;
+        }
+    }
+    DocumentTab* tab = DocumentTab::open(path, this);
+    if (!tab) return false;
+    DocumentView* v = tab->view();
+    v->setDarkMode(m_dark->isChecked());
+
+    const int idx = m_tabs->addTab(tab, escapeAmpersands(tab->displayName()));
+    connect(tab, &DocumentTab::titleChanged, this, [this, tab] {
+        updateTabTitle(tab);
+        updateActions();
+    });
+    connect(tab, &DocumentTab::statusMessage, this, [this](const QString& m) { showMessage(m, 6000); });
+    connect(tab->document(), &Document::undoStateChanged, this, [this, tab] {
+        if (tab == currentTab()) updateActions();
+    });
+    connect(v, &DocumentView::currentPageChanged, this, [this, tab] {
+        if (tab == currentTab()) updatePageWidgets();
+    });
+    connect(v, &DocumentView::zoomChanged, this, [this, tab] {
+        if (tab == currentTab()) updateZoomWidgets();
+    });
+    connect(v, &DocumentView::historyChanged, this, [this, tab] {
+        if (tab == currentTab()) updateActions();
+    });
+    connect(tab->document(), &Document::pageSizesChanged, this, [this, tab] {
+        if (tab == currentTab()) updatePageWidgets();
+    });
+    m_tabs->setCurrentIndex(idx);
+
+    const Settings::FileState st = state.valid ? state : Settings::fileState(path);
+    // Apply after the tab got its real size, so fit modes and page positions are right.
+    QTimer::singleShot(0, tab, [this, tab, st] {
+        tab->applyState(st);
+        if (tab == currentTab()) m_sidebar->setChecked(tab->sidebarVisible());
+        tab->view()->setFocus();
+    });
+    Settings::addRecentFile(tab->path());
+    return true;
+}
+
+void MainWindow::closeTab(int index)
+{
+    DocumentTab* tab = tabAt(index);
+    if (!tab || !tab->maybeSave()) return;
+    tab->saveState();
+    m_closed.append({tab->path(), tab->state()});
+    if (m_closed.size() > 20) m_closed.removeFirst();
+    m_tabs->removeTab(index);
+    tab->deleteLater();
+    updateActions();
+}
+
+void MainWindow::reopenClosedTab()
+{
+    while (!m_closed.isEmpty()) {
+        const auto [path, st] = m_closed.takeLast();
+        if (openFile(path, st)) return;
+    }
+}
+
+void MainWindow::updateTabTitle(DocumentTab* tab)
+{
+    const int i = m_tabs->indexOf(tab);
+    if (i < 0) return;
+    const QString name = tab->displayName();
+    m_tabs->setTabText(i, (tab->isModified() ? QStringLiteral("• ") : QString()) + escapeAmpersands(name));
+    m_tabs->setTabToolTip(i, tab->path());
+    if (tab == currentTab()) {
+        m_title->setText((tab->isModified() ? QStringLiteral("• ") : QString()) + name);
+        m_title->setToolTip(tab->path());
+        const QString title = tab->document()->title();
+        setWindowTitle((tab->isModified() ? QStringLiteral("• ") : QString()) +
+                       (title.isEmpty() ? name : QStringLiteral("%1 — %2").arg(title, name)) + QStringLiteral(" — Waddle"));
+    }
+}
+
+void MainWindow::onCurrentTabChanged()
+{
+    if (auto* t = currentTab()) {
+        updateTabTitle(t);
+        m_sidebar->setChecked(t->sidebarVisible());
+        t->view()->setTool(currentTool());
+        t->view()->setFocus();
+    } else {
+        setWindowTitle(QStringLiteral("Waddle"));
+        m_title->setText(QStringLiteral("Waddle"));
+        m_title->setToolTip(QString());
+        m_start->reload();
+        m_start->setFocus();
+    }
+    updateActions();
+}
+
+void MainWindow::updateActions()
+{
+    DocumentTab* t = currentTab();
+    const bool has = t != nullptr;
+    const bool pdf = has && t->document()->isPdf();
+    for (QAction* a : {m_closeTabAct, m_print, m_copy, m_selectAll, m_find, m_findNext, m_findPrev, m_zoomIn,
+                       m_zoomOut, m_zoomReset, m_fitWidth, m_fitPage, m_rotateCw, m_rotateCcw, m_presentStart,
+                       m_presentCurrent, m_goTo, m_nextPage, m_prevPage, m_firstPage, m_lastPage, m_sidebar,
+                       m_twoPage, m_bookmark})
+        a->setEnabled(has);
+    m_save->setEnabled(pdf && t->hasUnsavedWork());
+    m_saveAs->setEnabled(pdf);
+    m_undo->setEnabled(pdf && t->document()->canUndo());
+    m_redo->setEnabled(pdf && t->document()->canRedo());
+    m_goBack->setEnabled(has && t->view()->canGoBack());
+    m_goForward->setEnabled(has && t->view()->canGoForward());
+    m_exportAnnots->setEnabled(pdf);
+    m_deleteAnnot->setEnabled(pdf);
+    m_reopenAct->setEnabled(!m_closed.isEmpty());
+    for (QAction* a : m_toolGroup->actions()) {
+        const ToolMode m = ToolMode(a->data().toInt());
+        a->setEnabled(has && (pdf || !toolNeedsPdf(m)));
+    }
+    m_pageEdit->setEnabled(has);
+    m_zoomBox->setEnabled(has);
+    updatePageWidgets();
+    updateZoomWidgets();
+    m_readOnly->setVisible(has && !pdf);
+    m_saveButton->setVisible(m_save->isEnabled());
+    if (!has && m_pages->currentWidget() != m_start) m_start->reload();
+    m_pages->setCurrentWidget(has ? static_cast<QWidget*>(m_tabs) : m_start);
+    layoutHeader();
+    if (has && !pdf && toolNeedsPdf(currentTool())) setTool(ToolMode::Select);
+}
+
+void MainWindow::updatePageWidgets()
+{
+    auto* t = currentTab();
+    if (!t) {
+        m_pageEdit->clear();
+        m_pageCount->clear();
+        return;
+    }
+    Document* doc = t->document();
+    const int page = t->view()->currentPage();
+    if (!m_pageEdit->hasFocus()) m_pageEdit->setText(doc->pageLabel(page));
+    // A printed number says little without the page's position in the file.
+    if (doc->pageLabel(page) == QString::number(page + 1))
+        m_pageCount->setText(tr("of %1").arg(doc->pageCount()));
+    else
+        m_pageCount->setText(tr("(%1 of %2)").arg(page + 1).arg(doc->pageCount()));
+}
+
+void MainWindow::updateZoomWidgets()
+{
+    auto* t = currentTab();
+    if (t) m_twoPage->setChecked(t->view()->twoPage());
+    if (!t || m_zoomBox->lineEdit()->hasFocus()) return;
+    const auto mode = t->view()->zoomMode();
+    if (mode == DocumentView::ZoomMode::FitWidth) m_zoomBox->setEditText(tr("Fit Width"));
+    else if (mode == DocumentView::ZoomMode::FitPage) m_zoomBox->setEditText(tr("Fit Page"));
+    else m_zoomBox->setEditText(QStringLiteral("%1%").arg(qRound(t->view()->zoom() * 100)));
+    m_zoomBox->lineEdit()->setCursorPosition(0);   // show the start of the text
+}
+
+void MainWindow::updateRecentMenu()
+{
+    m_recentMenu->clear();
+    const QStringList files = Settings::recentFiles();
+    for (const QString& f : files) {
+        QAction* a = m_recentMenu->addAction(escapeAmpersands(QFileInfo(f).fileName()), this,
+                                             [this, f] { openFile(f); });
+        a->setToolTip(f);
+        a->setEnabled(QFileInfo::exists(f));
+    }
+    if (files.isEmpty()) m_recentMenu->addAction(tr("No recent files"))->setEnabled(false);
+    m_recentMenu->addSeparator();
+    m_recentMenu->addAction(tr("Clear List"), this, [] { Settings::clearRecentFiles(); });
+}
+
+// ---------------------------------------------------------------- tools
+
+ToolMode MainWindow::currentTool() const
+{
+    return ToolMode(m_toolGroup->checkedAction()->data().toInt());
+}
+
+void MainWindow::setTool(ToolMode tool)
+{
+    m_toolActions.value(int(tool))->setChecked(true);
+    if (auto* t = currentTab()) t->view()->setTool(tool);
+    updateColorButton();
+}
+
+void MainWindow::updateColorButton()
+{
+    const ToolMode tool = currentTool();
+    const bool hasColor = toolHasColor(tool);
+    m_colorButton->setVisible(hasColor);
+    m_toolButton->setIcon(m_toolActions.value(int(tool))->icon());
+    const int size = look().px(18);
+    QPixmap pm(QSize(size, size) * devicePixelRatioF());
+    pm.setDevicePixelRatio(devicePixelRatioF());
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(look().line(128), 1));
+    p.setBrush(ToolOptions::instance().color(tool));
+    p.drawEllipse(QRectF(2, 2, size - 4, size - 4));
+    p.end();
+    m_colorButton->setIcon(QIcon(pm));
+
+    const bool sized = tool == ToolMode::Pen || tool == ToolMode::FreeText;
+    m_widthBox->setVisible(sized);
+    m_widthBox->blockSignals(true);
+    if (tool == ToolMode::FreeText) {
+        m_widthBox->setToolTip(tr("Font size"));
+        m_widthBox->setValue(ToolOptions::instance().fontSize);
+    } else {
+        m_widthBox->setToolTip(tr("Pen width"));
+        m_widthBox->setValue(ToolOptions::instance().penWidth);
+    }
+    m_widthBox->blockSignals(false);
+}
+
+void MainWindow::chooseToolColor()
+{
+    ToolMode tool = currentTool();
+    if (!toolHasColor(tool)) tool = ToolMode::Highlight;
+    const QColor c = QColorDialog::getColor(ToolOptions::instance().color(tool), this, tr("Annotation Color"));
+    if (!c.isValid()) return;
+    ToolOptions::instance().colors[int(tool)] = c;
+    Settings::saveToolOptions();
+    for (MainWindow* w : g_windows) w->updateColorButton();
+}
+
+// ---------------------------------------------------------------- presentation & window
+
+void MainWindow::startPresentation(bool fromCurrent)
+{
+    auto* t = currentTab();
+    if (!t) return;
+    if (m_presentation) m_presentation->close();
+    QScreen* screen = nullptr;
+    const QString wanted = Settings::presentationScreen();
+    for (QScreen* s : QGuiApplication::screens())
+        if (!wanted.isEmpty() && s->name() == wanted) screen = s;
+    if (!screen) screen = this->screen();
+    const int start = fromCurrent ? t->view()->currentPage() : 0;
+    auto* w = new PresentationWindow(t->sharedDocument(), start, screen);
+    m_presentation = w;
+    QPointer<DocumentTab> tab(t);
+    connect(w, &PresentationWindow::finished, this, [tab](int page) {
+        if (tab) tab->view()->goToPage(page);   // back to the tab at the presented page
+    });
+    w->showFullScreen();
+    w->raise();
+    w->activateWindow();
+}
+
+void MainWindow::toggleFullScreen()
+{
+    // showFullScreen() and showNormal() would forget that the window was maximized.
+    setWindowState(windowState() ^ Qt::WindowFullScreen);
+    m_fullScreen->setChecked(isFullScreen());
+}
+
+void MainWindow::openDialog()
+{
+    QString dir;
+    if (auto* t = currentTab()) dir = QFileInfo(t->path()).absolutePath();
+    const QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Document"), dir, tr(kOpenFilter));
+    openFiles(files);
+}
+
+void MainWindow::showAbout()
+{
+    AboutDialog dlg(this);
+    dlg.exec();
+}
+
+void MainWindow::showPreferences()
+{
+    PreferencesDialog dlg(this);
+    dlg.exec();
+}
+
+void MainWindow::activateWithToken(const QByteArray& token)
+{
+    if (isMinimized()) showNormal();
+    show();
+    raise();
+    // Wayland: focus stealing is blocked unless we present the launcher's activation token.
+    if (!token.isEmpty()) qputenv("XDG_ACTIVATION_TOKEN", token);
+    activateWindow();
+    if (windowHandle()) windowHandle()->requestActivate();
+    QTimer::singleShot(300, this, [this] {
+        if (!isActiveWindow()) QApplication::alert(this);
+    });
+}
+
+void MainWindow::restoreSession()
+{
+    int current = 0;
+    const auto entries = Settings::session(&current);
+    // Files that can't be opened get no tab, so `current` isn't a tab index.
+    QWidget* selected = nullptr;
+    for (int i = 0; i < entries.size(); ++i)
+        if (openFile(entries[i].path, entries[i].state) && (!selected || i <= current))
+            selected = m_tabs->currentWidget();
+    m_tabs->setCurrentWidget(selected);
+}
+
+void MainWindow::saveSession()
+{
+    if (!g_saveSessions) return;
+    const auto* active = qobject_cast<MainWindow*>(QApplication::activeWindow());
+    QVector<Settings::SessionEntry> entries;
+    int current = 0;
+    for (MainWindow* w : std::as_const(g_windows)) {
+        if (!w->isVisible()) continue;   // closed, waiting for deletion
+        for (int i = 0; i < w->m_tabs->count(); ++i) {
+            if (i == w->m_tabs->currentIndex() && (!active || w == active)) current = int(entries.size());
+            entries.append({w->tabAt(i)->path(), w->tabAt(i)->state()});
+        }
+    }
+    Settings::setSession(entries, current);
+}
+
+void MainWindow::setSessionSavingEnabled(bool on) { g_saveSessions = on; }
+
+bool MainWindow::quitAll()
+{
+    // Ask first, so Cancel leaves every window open, and save the session
+    // while all the windows still exist.
+    const QList<MainWindow*> all = g_windows;
+    for (MainWindow* w : all)
+        if (!w->maybeSaveTabs()) return false;
+    saveSession();
+    g_quitting = true;
+    for (MainWindow* w : all) w->close();
+    return true;
+}
+
+bool MainWindow::maybeSaveTabs()
+{
+    const int current = m_tabs->currentIndex();
+    for (int i = 0; i < m_tabs->count(); ++i) {
+        if (!tabAt(i)->hasUnsavedWork()) continue;
+        m_tabs->setCurrentIndex(i);   // show the document the prompt is about
+        if (!tabAt(i)->maybeSave()) return false;
+    }
+    m_tabs->setCurrentIndex(current);
+    return true;
+}
+
+void MainWindow::closeEvent(QCloseEvent* e)
+{
+    if (!g_quitting && !maybeSaveTabs()) {
+        e->ignore();
+        return;
+    }
+    for (int i = 0; i < m_tabs->count(); ++i) tabAt(i)->saveState();
+    // Without Quit, the last window writes the session. A window closed
+    // earlier is gone for good, so its tabs don't belong in it.
+    const bool lastWindow = std::none_of(g_windows.cbegin(), g_windows.cend(), [this](MainWindow* w) {
+        return w != this && w->isVisible();
+    });
+    if (!g_quitting && lastWindow) saveSession();
+    setWindowState(windowState() & ~Qt::WindowFullScreen);
+    Settings::setWindowGeometry(saveGeometry());
+    if (m_presentation) m_presentation->close();
+    e->accept();
+}
+
+void MainWindow::dragEnterEvent(QDragEnterEvent* e)
+{
+    if (e->mimeData()->hasUrls()) e->acceptProposedAction();
+}
+
+void MainWindow::dropEvent(QDropEvent* e)
+{
+    QStringList files;
+    for (const QUrl& u : e->mimeData()->urls())
+        if (u.isLocalFile()) files << u.toLocalFile();
+    openFiles(files);
+    e->acceptProposedAction();
+}
