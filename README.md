@@ -18,7 +18,7 @@ A fast PDF reader with tabs and annotations that feels at home on [Omarchy](http
 - **Annotations.** Highlight, underline, strike-out, sticky notes, text boxes, freehand pen with stylus pressure, and an eraser, with undo/redo. Change the colour, line width or font size of existing ones from their context menu. A sidebar lists them all and exports them to Markdown. They are saved as standard PDF annotations, so other readers show them too.
 - **Presentation mode** on a monitor you choose, with clicker support and black/white screen.
 - **Printing** with live print preview right in the print dialog (`Ctrl+P`), Save as PDF, custom page ranges, margins, scaling, grayscale, annotations, and background printer discovery so opening Print never stalls.
-- Also opens EPUB, XPS, CBZ and FB2 files, read-only.
+- Also opens EPUB, XPS, CBZ, FB2 and MOBI files, read-only.
 
 ## Install
 
@@ -69,22 +69,23 @@ To update, run `git pull` and the install script again. To uninstall, run `xargs
 | Sidebar / full screen | `F4` / `F11` |
 | Present from start / current page | `F5` / `Shift+F5` |
 | Tools: select, highlight, underline, strike, note, text, pen, eraser | `S` `H` `U` `K` `N` `T` `P` `E` |
+| Delete selected annotation / clear selection | `Delete` or `Backspace` / `Escape` |
 
 In Select mode, click an annotation to select it. Drag it to move it, and press `Delete` to remove it. Click a sticky note to edit it.
 
 ## Saving
 
-Saving writes a temporary file next to the original and atomically renames it over the original. Saves are incremental unless you used undo or redo since the last save. In that case Waddle rewrites the whole file, working around a MuPDF 1.26 issue with incremental saves after redo. Undo history resets after each save.
+Saving writes a unique temporary file next to the original, flushes it to disk, and atomically renames it over the original. Saves are incremental unless you used undo or redo since the last save. In that case Waddle rewrites the whole file, working around a MuPDF 1.26 issue with incremental saves after redo. Undo history resets after each save, and undoing back to the saved state clears the unsaved indicator.
 
 ## Development
 
 ```bash
-./packaging/build-mupdf.sh
-cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build -j
+./bin/build
 ./build/waddle file.pdf
-(cd build && ctest --output-on-failure)
+./bin/test
 ```
+
+`./bin/build` downloads and builds static MuPDF the first time (or reuses `WADDLE_MUPDF_DIR` if set) and compiles `build/waddle`. `./bin/test` builds and runs the offscreen Qt Test suite (pass `-V` for verbose output).
 
 [docs/architecture.md](docs/architecture.md) explains the threading model, render pipeline, HiDPI handling, saving and the Omarchy look. Coding agents start with [AGENTS.md](AGENTS.md).
 

@@ -1,6 +1,8 @@
 # TODO
 
-- The interface is in English only. Omarchy's own apps follow its language setting.
-- An Omarchy package, so it installs and updates like any other app.
+- **Omarchy 50-language i18n and RTL support.** Follow `~/.config/omarchy/language` live with Omarchy's `Translator` (`src/i18n/*.json`), retranslate on `QEvent::LanguageChange`, support right-to-left mirroring, and add localized `Name[<code>]` / `Comment[<code>]` entries to the `.desktop` file.
+- **Headless agent-drivable CLI and bundled skill.** Add display-free subcommands (`waddle info`, `text`, `search`, `annotations`, `render`) with `--json` output and `waddle skill [install]` (installing to `~/.agents/skills/waddle/SKILL.md` and linking `~/.claude/skills/waddle`), matching Omarchy's `hype` and `signed` pattern while preserving `waddle [files...]` ergonomics.
+- **Official packaging (`AUR` → `omacom/omarchy-pkgs`).** Ship an AUR package first, then submit `pkgbuilds/waddle/` to `omacom/omarchy-pkgs` with pinned Waddle and MuPDF release tarballs in `source=()` (zero network in `build()`), tested on both `x86_64` and `aarch64`, with `.omarchy/package.json` upstream watch.
+- **Direct `org.freedesktop.portal.FileChooser` (`PortalFilePicker`).** Replace `QFileDialog` + `qtengine` reliance with an abstract `FilePicker` and D-Bus `PortalFilePicker` (following Omacut) for resilient native Folio file dialogs and cleaner test injection.
 - A reload collapses outline entries that were expanded.
-- Check by hand: switching the theme with a document open, Folio as the file chooser in Open, Save As and Save as PDF, smooth scrolling, printing to a real printer, cancelling a print, Pages in the system print dialog, leaving full screen from a maximized window, and the prompt for a file changed on disk.
+- Check by hand: switching the theme, font (`omarchy font set`), and text size (`omarchy display text size`) with a document open; Folio as the file chooser in Open, Save As and Save as PDF; smooth scrolling; printing to a real printer; cancelling a print; Pages in the system print dialog; leaving full screen from a maximized window; and the prompt for a file changed on disk.
