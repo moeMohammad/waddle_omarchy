@@ -45,8 +45,12 @@ jobs:
           cmake -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
           cmake --build build -j"$(nproc)"
 
+      # Not as root, who can write to read-only files.
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          useradd --create-home tester
+          chown -R tester build
+          runuser -u tester -- env HOME=/home/tester ctest --test-dir build --output-on-failure
 
       - name: Check the desktop entry
         run: |
