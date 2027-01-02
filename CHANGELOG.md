@@ -4,6 +4,8 @@ All notable changes to Waddle for Omarchy are listed here. The format follows [K
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-02
+
 ### Added
 
 - Waddle follows your Omarchy theme, light or dark, along with its font, text size and window corners. Changes apply at once, without a restart.

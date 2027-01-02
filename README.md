@@ -22,13 +22,37 @@ A fast PDF reader with tabs and annotations that feels at home on [Omarchy](http
 
 ## Install
 
+Download the latest Omarchy (x86_64) release from [GitHub Releases](https://github.com/moeMohammad/waddle_omarchy/releases), or build from source.
+
+### Prebuilt user install (`~/.local`, no `sudo`)
+
+```bash
+tar --zstd -xf waddle-<ver>-omarchy-x86_64.tar.zst
+cd waddle-<ver>-omarchy-x86_64
+./install.sh
+```
+
+Uninstall later with `./install.sh --uninstall`.
+
+### Prebuilt Arch package (`/usr` via `pacman`)
+
+```bash
+sudo pacman -U waddle-<ver>-1-x86_64.pkg.tar.zst
+```
+
+If you previously installed Waddle into `~/.local`, uninstall that copy first so `~/.local/share/applications/` does not shadow `/usr`.
+
+Prebuilt binaries are built against current Arch `qt6-base` with MuPDF statically linked. If your system has an older Qt 6, run `omarchy update` first or build from source below.
+
+### Build from source
+
 ```bash
 git clone https://github.com/moeMohammad/waddle_omarchy.git
 cd waddle_omarchy
 ./packaging/install-local.sh
 ```
 
-This builds MuPDF (a few minutes, the first time only) and Waddle, and installs it to `~/.local`. No root needed. Waddle then shows up in the launcher (`Super+Space`) and in "Open With" for PDFs.
+This builds MuPDF (a few minutes, the first time only) and Waddle, and installs it to `~/.local`. No root needed.
 
 If something is missing for the build, install it with:
 
@@ -36,13 +60,17 @@ If something is missing for the build, install it with:
 omarchy pkg add base-devel cmake qt6-base qt6-svg qt6-wayland
 ```
 
+To update a source install, run `git pull` and `./packaging/install-local.sh` again. To uninstall a source install, run `xargs -d '\n' rm < build-release/install_manifest.txt`.
+
+### After installing
+
+Waddle shows up in the launcher (`Super+Space`) and in "Open With" for PDFs. Your settings stay in `~/.config/Waddle`.
+
 To make Waddle the default PDF viewer:
 
 ```bash
 xdg-mime default io.github.moeMohammad.Waddle.desktop application/pdf
 ```
-
-To update, run `git pull` and the install script again. To uninstall, run `xargs -d '\n' rm < build-release/install_manifest.txt`. Your settings stay in `~/.config/Waddle`.
 
 ## Shortcuts
 
