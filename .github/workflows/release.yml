@@ -1,0 +1,190 @@
+# Builds the Omarchy (Arch Linux x86_64) release artifacts and drafts a GitHub release.
+#
+#   Push a tag vX.Y.Z  -> checks versions & CHANGELOG.md, runs ci.yml tests and builds
+#                         the Arch x86_64 bundle + pacman package in parallel. If all
+#                         pass, drafts a GitHub release with SHA256SUMS and MuPDF source.
+#   Run it by hand     -> (Actions tab -> Release -> Run workflow) on a branch builds and
+#                         uploads artifacts only, without creating a release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: check
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            v=$(./packaging/check-version.sh --tag "$GITHUB_REF_NAME")
+          else
+            v=$(./packaging/check-version.sh)
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+  tests:
+    name: Tests
+    needs: version
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Package (Omarchy / Arch x86_64)
+    needs: version
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    outputs:
+      qt6_version: ${{ steps.package.outputs.qt6_version }}
+    steps:
+      - name: Install dependencies
+        run: >-
+          pacman -Syu --noconfirm --needed
+          git cmake qt6-base qt6-svg qt6-wayland hicolor-icon-theme libcups
+          desktop-file-utils appstream zstd
+
+      - uses: actions/checkout@v7
+
+      # Reuse the same static MuPDF cache key as ci.yml (build-mupdf.sh always builds release).
+      - name: Restore MuPDF
+        id: mupdf
+        uses: actions/cache/restore@v6
+        with:
+          path: third_party/mupdf
+          key: mupdf-${{ hashFiles('mupdf-version.txt', 'packaging/build-mupdf.sh') }}-arch
+
+      - name: Build static MuPDF
+        run: ./packaging/build-mupdf.sh
+
+      - name: Save MuPDF
+        if: github.ref == 'refs/heads/main' && steps.mupdf.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: third_party/mupdf
+          key: ${{ steps.mupdf.outputs.cache-primary-key }}
+
+      # makepkg refuses to run as root; build and package as an ordinary user while
+      # keeping .git and third_party owned by root.
+      - name: Build and package
+        id: package
+        run: |
+          useradd --create-home builder
+          mkdir -p /tmp/waddle-release-build dist
+          chown builder /tmp/waddle-release-build dist
+          runuser -u builder -- env HOME=/home/builder \
+            ./packaging/package-release.sh \
+            --out-dir "$PWD/dist" \
+            --build-dir /tmp/waddle-release-build
+          qt6_version=$(pacman -Q qt6-base | awk '{print $2}')
+          echo "qt6_version=$qt6_version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: omarchy-x86_64
+          path: |
+            dist/waddle-*-omarchy-x86_64.tar.zst
+            dist/waddle-*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: Draft GitHub release
+    if: github.ref_type == 'tag'
+    needs: [version, tests, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            CHANGELOG.md
+            mupdf-version.txt
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: omarchy-x86_64
+          path: dist
+
+      # AGPL-3.0-or-later: offer the exact MuPDF source statically linked into waddle.
+      - name: Attach MuPDF source
+        run: |
+          MUPDF_VERSION=$(<mupdf-version.txt)
+          echo "MUPDF_VERSION=$MUPDF_VERSION" >> "$GITHUB_ENV"
+          curl -fL --retry 3 \
+            "https://mupdf.com/downloads/archive/mupdf-$MUPDF_VERSION-source.tar.gz" \
+            -o "dist/mupdf-$MUPDF_VERSION-source.tar.gz"
+          gzip -t "dist/mupdf-$MUPDF_VERSION-source.tar.gz"
+
+      - name: Checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          rm -f SHA256SUMS
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          QT6_VERSION: ${{ needs.package.outputs.qt6_version }}
+        run: |
+          awk -v v="$VERSION" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## / { exit }
+            on
+          ' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "::error::CHANGELOG.md has no non-empty '## [$VERSION]' section."
+            exit 1
+          fi
+          cat >> notes.md <<EOF
+
+          ## Install on Omarchy (Arch Linux x86_64)
+
+          **Option 1 — Rootless user install (\`~/.local\`, no \`sudo\`):**
+
+          \`\`\`bash
+          tar --zstd -xf waddle-$VERSION-omarchy-x86_64.tar.zst
+          cd waddle-$VERSION-omarchy-x86_64
+          ./install.sh
+          \`\`\`
+
+          Uninstall later with \`./install.sh --uninstall\`.
+
+          **Option 2 — Arch package (\`/usr\` via \`pacman\`):**
+
+          \`\`\`bash
+          sudo pacman -U waddle-$VERSION-1-x86_64.pkg.tar.zst
+          \`\`\`
+
+          If you previously installed Waddle into \`~/.local\`, uninstall that copy first so \`~/.local/share/applications/\` does not shadow \`/usr\`.
+
+          > Built on Arch Linux against \`qt6-base $QT6_VERSION\` with MuPDF $MUPDF_VERSION statically linked. If your system has an older Qt 6, run \`omarchy update\` first or build from source with \`./packaging/install-local.sh\`.
+
+          ---
+
+          Source code: this tag, plus \`mupdf-$MUPDF_VERSION-source.tar.gz\` for MuPDF (AGPL-3.0-or-later). Third-party notices: [THIRD_PARTY_NOTICES.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/THIRD_PARTY_NOTICES.md).
+          \`SHA256SUMS\` lists the checksums. All changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md).
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft \
+            --title "Waddle for Omarchy $VERSION" \
+            --notes-file notes.md
