@@ -4,6 +4,7 @@
 #include "tools/ToolMode.h"
 
 #include <QObject>
+#include <QPainterPath>
 #include <QPointer>
 
 #include <memory>
@@ -56,7 +57,12 @@ public:
     void endMove();
 
     void paintOverlay(QPainter& p, int page);   // per page, after the page image
-    void paintLive(QPainter& p);                // in-progress pen stroke
+    // Pen strokes and markup that an image of this page version doesn't have yet, so that they
+    // stay on screen while the page is rendered again. forgetRecent() drops them once it is there.
+    void paintRecent(QPainter& p, int page, quint64 version) const;
+    void forgetRecent(int page, quint64 version);
+    void clearRecent(int page = -1);
+    void paintLive(QPainter& p, const QRectF& clip);   // in-progress pen stroke
 
 public slots:
     void editSelectedNote();
@@ -73,17 +79,33 @@ protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+    struct Recent {
+        int page;
+        quint64 version;            // the first one that has it
+        QPainterPath path;          // page space
+        QColor color;
+        double width;               // 0: filled, as a highlight
+        Qt::PenCapStyle cap = Qt::RoundCap;
+    };
+
     void positionEditor();
     bool editTextDialog(const QString& title, QString* text, bool* deleteRequested);
     double strokeWidth() const;
+    void updateLine();
+    QRect viewBounds(const QRectF& points, double width) const;
+    QColor shownColor(const QColor& c) const;
+    void paintMark(QPainter& p, const Recent& mark) const;
 
     std::shared_ptr<Document> m_doc;
     DocumentView* m_view;
 
     // pen
     int m_strokePage = -1;
-    QVector<QPointF> m_stroke;
+    QVector<QPointF> m_stroke;      // the input
+    QVector<QPointF> m_line;        // what it looks like, see smoothStroke()
+    double m_lineWidth = 0;
     double m_pressureSum = 0;
+    QVector<Recent> m_recent;
 
     // text box
     int m_boxPage = -1;

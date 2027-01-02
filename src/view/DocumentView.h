@@ -44,6 +44,7 @@ public:
     void setRotation(int degrees);
     void rotateBy(int delta) { setRotation(m_rotation + delta); }
 
+    bool darkMode() const { return m_dark; }
     void setDarkMode(bool on);
 
     ToolMode tool() const { return m_tool; }
