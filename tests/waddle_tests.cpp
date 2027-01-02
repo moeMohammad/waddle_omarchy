@@ -62,7 +62,9 @@
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTemporaryDir>
+#include <QTextBlock>
 #include <QTextEdit>
+#include <QTextLayout>
 #include <QScrollBar>
 #include <QToolButton>
 #include <QTreeView>
@@ -218,6 +220,26 @@ private slots:
     void saveCommitsOpenTextBox();
     void leavingTextBoxKeepsTheNewFocus();
     void textBoxContextMenu();
+    void textBoxToolEditsExistingBoxes();
+    void textBoxClickBesideFinishes();
+    void textBoxFromContextMenu();
+    void textBoxFollowsScrollingAndZoom();
+    void textBoxMoveAndResize();
+    void textBoxResizeOnRotatedPage();
+    void textBoxGrowsWithItsText();
+    void textBoxSizeMatchesTheDrawnText();
+    void textBoxEditorMatchesThePage();
+    void textBoxLinesBreakAsOnThePage();
+    void textBoxDoubleClickInSelectMode();
+    void richTextRoundTrip();
+    void richTextFromOtherPrograms();
+    void textBoxFormatting();
+    void textBoxLists();
+    void formattedTextAfterUndo();
+    void hiddenAnnotationIsNotDrawn();
+    void textBoxToolbar();
+    void textBoxToolbarOnSelectedBox();
+    void textBoxFormatButtons();
     void abandonedMoveLeavesNoOffset();
     void secondMouseButtonDuringStroke();
     void strokeSmoothing();
@@ -308,6 +330,7 @@ private slots:
     void goToPageUsesTheHeader();
     void headerFitsHalfScreenWhenThemed();
     void markupBarFollowsOmarchyThemeAndFitsNarrowWindow();
+    void textBoxBarFitsOmarchyAndRescalesLive();
     void sidebarScalesLiveAndKeepsAllTabsVisible();
     void presentationOverlayFollowsThemeAndPixelSize();
     void printDialogFitsAtLargeTextSize();
@@ -570,7 +593,8 @@ void WaddleTests::annotateSaveReopen()
         QVERIFY(doc->addMarkup(0, MarkupKind::Underline, quads, Qt::blue));
         QVERIFY(doc->addMarkup(0, MarkupKind::StrikeOut, quads, Qt::red));
         QVERIFY(doc->addNote(0, QPointF(400, 300), QStringLiteral("A sticky note ✓"), QColor(255, 213, 79)));
-        QVERIFY(doc->addFreeText(0, QRectF(100, 400, 250, 40), QStringLiteral("Typed text"), 14, Qt::black));
+        QVERIFY(doc->addFreeText(0, QRectF(100, 400, 250, 40), QStringLiteral("Typed text"),
+                                 {QStringLiteral("Helv"), 14, Qt::black}));
         QVERIFY(doc->addInk(1, {{QPointF(100, 100), QPointF(150, 160), QPointF(220, 120)}}, 2.0f, Qt::red));
         QVERIFY(doc->isModified());
         QCOMPARE(doc->annotations(0).size(), 5);
@@ -697,7 +721,8 @@ void WaddleTests::saveKeepsRenderedPages()
     const auto quads = doc->highlightSelection(0, QPointF(50, 70), QPointF(500, 110));
     QVERIFY(doc->addMarkup(0, MarkupKind::Highlight, quads, QColor(255, 235, 59)));
     QVERIFY(doc->addNote(0, QPointF(400, 300), QStringLiteral("note"), QColor(255, 213, 79)));
-    QVERIFY(doc->addFreeText(0, QRectF(100, 400, 250, 40), QStringLiteral("Typed text"), 14, Qt::black));
+    QVERIFY(doc->addFreeText(0, QRectF(100, 400, 250, 40), QStringLiteral("Typed text"),
+                             {QStringLiteral("Helv"), 14, Qt::black}));
     QVERIFY(doc->addInk(1, {{QPointF(100, 100), QPointF(150, 160)}}, 2.0f, Qt::red));
 
     // Keeping the versions is only right while a saved page looks exactly as it did.
@@ -1738,6 +1763,900 @@ void WaddleTests::textBoxContextMenu()
     QVERIFY(!annots->isEditingTextBox());
     other.close();
     QCOMPARE(view.document()->annotations(0).size(), 1);
+}
+
+namespace {
+const TextStyle kHelv14{QStringLiteral("Helv"), 14, Qt::black};
+
+// Through the window, like a real mouse, because Qt moves the focus on the way.
+void dragMouse(QWidget& window, const DocumentView& view, QPointF from, QPointF to)
+{
+    const auto at = [&](QPointF p) { return view.viewport()->mapTo(&window, p.toPoint()); };
+    QTest::mousePress(window.windowHandle(), Qt::LeftButton, {}, at(from));
+    QTest::mouseMove(window.windowHandle(), at((from + to) / 2));
+    QTest::mouseMove(window.windowHandle(), at(to));
+    QTest::mouseRelease(window.windowHandle(), Qt::LeftButton, {}, at(to));
+}
+
+void clickMouse(QWidget& window, const DocumentView& view, QPointF pos)
+{
+    QTest::mouseClick(window.windowHandle(), Qt::LeftButton, {}, view.viewport()->mapTo(&window, pos.toPoint()));
+}
+
+QTextEdit* openTextBox(const DocumentView& view)
+{
+    return view.annotations()->isEditingTextBox() ? qobject_cast<QTextEdit*>(QApplication::focusWidget()) : nullptr;
+}
+
+bool near(const QRectF& a, const QRectF& b, double tolerance = 1.5)
+{
+    return std::abs(a.left() - b.left()) < tolerance && std::abs(a.top() - b.top()) < tolerance &&
+           std::abs(a.right() - b.right()) < tolerance && std::abs(a.bottom() - b.bottom()) < tolerance;
+}
+}
+
+void WaddleTests::textBoxToolEditsExistingBoxes()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxedit.pdf"), 1));
+    QVERIFY(doc->addFreeText(0, QRectF(300, 40, 150, 30), QStringLiteral("First"), kHelv14));
+    doc->save();
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.setTool(ToolMode::FreeText);
+    const QPointF onBox = view.pageToView(0, QPointF(310, 50));
+
+    // Looking at a box changes nothing.
+    clickMouse(view, view, onBox);
+    QVERIFY(openTextBox(view));
+    QCOMPARE(openTextBox(view)->toPlainText(), QStringLiteral("First"));
+    QTest::keyClick(openTextBox(view), Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(!doc->isModified());
+
+    clickMouse(view, view, onBox);
+    QTest::keyClick(openTextBox(view), Qt::Key_End, Qt::ControlModifier);
+    QTest::keyClicks(openTextBox(view), QStringLiteral(" box"));
+    QTest::keyClick(openTextBox(view), Qt::Key_Return, Qt::ControlModifier);
+    QCOMPARE(doc->annotations(0).size(), 1);
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("First box"));
+    QCOMPARE(doc->annotations(0)[0].box, QRectF(300, 40, 150, 30));
+    doc->undo();   // one step
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("First"));
+    QVERIFY(!doc->canUndo());
+
+    // Escape gives the edit up.
+    clickMouse(view, view, onBox);
+    QTest::keyClicks(openTextBox(view), QStringLiteral("nothing"));
+    QTest::keyClick(openTextBox(view), Qt::Key_Escape);
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("First"));
+
+    // A box without text goes away.
+    clickMouse(view, view, onBox);
+    openTextBox(view)->clear();
+    QTest::keyClick(openTextBox(view), Qt::Key_Return, Qt::ControlModifier);
+    QVERIFY(doc->annotations(0).isEmpty());
+}
+
+void WaddleTests::textBoxClickBesideFinishes()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxbeside.pdf"), 1));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.setTool(ToolMode::FreeText);
+    const QPointF a = view.pageToView(0, QPointF(80, 50)), b = view.pageToView(0, QPointF(80, 300));
+    clickMouse(view, view, a);
+    QVERIFY(openTextBox(view));
+    clickMouse(view, view, b);   // nothing typed yet: the box goes where the user wants it
+    QVERIFY(openTextBox(view));
+    QVERIFY(openTextBox(view)->geometry().contains(b.toPoint()));
+    QTest::keyClicks(openTextBox(view), QStringLiteral("text"));
+    clickMouse(view, view, a);
+    QVERIFY(!view.annotations()->isEditingTextBox());
+    QCOMPARE(doc->annotations(0).size(), 1);
+    clickMouse(view, view, a);
+    QVERIFY(openTextBox(view));
+}
+
+void WaddleTests::textBoxFromContextMenu()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxfrommenu.pdf"), 1));
+    QVERIFY(doc->addFreeText(0, QRectF(300, 40, 150, 30), QStringLiteral("Menu"), kHelv14));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    QTimer::singleShot(100, this, [] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        for (QAction* a : menu->actions())
+            if (a->text() == QStringLiteral("Edit Text…")) menu->setActiveAction(a);
+        QTest::keyClick(menu, Qt::Key_Return);
+    });
+    const QPoint pos = view.pageToView(0, QPointF(320, 55)).toPoint();
+    QContextMenuEvent open(QContextMenuEvent::Mouse, pos, view.viewport()->mapToGlobal(pos));
+    QApplication::sendEvent(view.viewport(), &open);
+    QTest::qWait(50);
+    QVERIFY(openTextBox(view));
+    QCOMPARE(openTextBox(view)->toPlainText(), QStringLiteral("Menu"));
+}
+
+void WaddleTests::textBoxFollowsScrollingAndZoom()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxfollows.pdf"), 2));
+    const QRectF box(100, 250, 200, 40);
+    QVERIFY(doc->addFreeText(0, box, QStringLiteral("Follow"), kHelv14));
+    doc->save();
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.annotations()->editTextBox(0, 0);
+    QTextEdit* editor = openTextBox(view);
+    const auto offset = [&] {
+        return std::abs((editor->geometry().bottomLeft() - view.pageRectToView(0, box).bottomLeft()).manhattanLength());
+    };
+    QVERIFY(offset() < 4);
+    // The wheel over the editor scrolls the page.
+    const QPoint pos = editor->mapTo(&view, editor->rect().center());
+    QTest::wheelEvent(view.windowHandle(), pos, {0, -120});
+    QTRY_VERIFY_WITH_TIMEOUT(view.verticalScrollBar()->value() > 100, 2000);
+    QTest::qWait(300);
+    QVERIFY(offset() < 4);
+    view.setZoom(1.9);
+    QVERIFY(offset() < 4);
+    QCOMPARE(openTextBox(view), editor);
+    view.annotations()->commitTextBox();
+    QVERIFY(!doc->isModified());
+}
+
+void WaddleTests::textBoxMoveAndResize()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxmove.pdf"), 1));
+    const QRectF start(200, 200, 150, 60);
+    QVERIFY(doc->addFreeText(0, start, QStringLiteral("Move me"), kHelv14));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.setTool(ToolMode::FreeText);
+    const double scale = view.logicalScale();
+    const auto box = [&] { return doc->annotations(0)[0].box; };
+    const auto frame = [&](const QRectF& r) { return view.pageRectToView(0, r).adjusted(-4, -4, 4, 4); };
+    const auto finish = [&] { QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return, Qt::ControlModifier); };
+
+    // Drag a closed box: it opens and moves.
+    const QPointF inside = view.pageToView(0, start.center());
+    dragMouse(view, view, inside, inside + QPointF(40, 30) * scale);
+    QVERIFY(openTextBox(view));
+    finish();
+    QVERIFY(near(box(), start.translated(40, 30)));
+
+    // By the frame of the open box, which stays open.
+    QRectF now = box();
+    clickMouse(view, view, view.pageToView(0, now.center()));
+    QPointF edge(frame(now).left() + frame(now).width() / 4, frame(now).top());
+    dragMouse(view, view, edge, edge - QPointF(20, 20) * scale);
+    QVERIFY(openTextBox(view));
+    now.translate(-20, -20);
+    // And by the tab above it.
+    const QPointF grip = frame(now).topLeft() + QPointF(15, -13);
+    dragMouse(view, view, grip, grip + QPointF(10, 0) * scale);
+    now.translate(10, 0);
+
+    // Corners and sides.
+    dragMouse(view, view, frame(now).bottomRight(), frame(now).bottomRight() + QPointF(50, 25) * scale);
+    now.adjust(0, 0, 50, 25);
+    dragMouse(view, view, frame(now).topLeft(), frame(now).topLeft() + QPointF(-10, -10) * scale);
+    now.adjust(-10, -10, 0, 0);
+    const QPointF right(frame(now).right(), frame(now).center().y());
+    dragMouse(view, view, right, right + QPointF(-30, 40) * scale);
+    now.adjust(0, 0, -30, 0);
+    QVERIFY(openTextBox(view));
+    finish();
+    QVERIFY(near(box(), now, 3));
+    QCOMPARE(doc->annotations(0).size(), 1);
+
+    // No further than the page, and no smaller than the text.
+    now = box();
+    clickMouse(view, view, view.pageToView(0, now.center()));
+    dragMouse(view, view, frame(now).bottomRight(), frame(now).topLeft() - QPointF(50, 50));
+    finish();
+    const QSizeF needed = RichText(QStringLiteral("Move me")).size(kHelv14, box().width());
+    QVERIFY(box().width() >= needed.width() - 0.01);
+    QVERIFY(box().height() >= needed.height() - 0.01);
+    QVERIFY(near(QRectF(box().topLeft(), QSizeF()), QRectF(now.topLeft(), QSizeF())));
+    clickMouse(view, view, view.pageToView(0, box().center()));
+    const QPointF tab = frame(box()).topLeft() + QPointF(15, -13);
+    dragMouse(view, view, tab, QPointF(-60, -60));
+    finish();
+    QCOMPARE(box().topLeft(), QPointF(0, 0));
+}
+
+void WaddleTests::textBoxResizeOnRotatedPage()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxrotated.pdf"), 1));
+    const QRectF start(200, 200, 150, 60);
+    QVERIFY(doc->addFreeText(0, start, QStringLiteral("Turned"), kHelv14));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.setRotation(90);
+    view.scrollToRect(0, start);
+    view.annotations()->editTextBox(0, 0);
+    // The page's top is on the right now.
+    const QRectF r = view.pageRectToView(0, start).adjusted(-4, -4, 4, 4);
+    const QPointF handle(r.right(), r.center().y());
+    sendMouse(view, QEvent::MouseButtonPress, handle, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseMove, handle + QPointF(20 * view.logicalScale(), 0), Qt::NoButton, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, handle + QPointF(20 * view.logicalScale(), 0), Qt::LeftButton, Qt::NoButton);
+    view.annotations()->commitTextBox();
+    QVERIFY(near(doc->annotations(0)[0].box, start.adjusted(0, -20, 0, 0)));
+}
+
+void WaddleTests::textBoxGrowsWithItsText()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxgrows.pdf"), 1));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    AnnotationController* annots = view.annotations();
+    annots->beginTextBox(0, QPointF(100, 830));   // at the bottom of the page
+    annots->updateTextBox(QPointF(160, 840));
+    annots->endTextBox();
+    openTextBox(view)->setPlainText(QStringLiteral("one two three four five six\nLonger-than-the-box-was-drawn"));
+    // The editor shows all of it, in the same place as the page will.
+    QVERIFY(openTextBox(view)->verticalScrollBar()->maximum() == 0);
+    annots->commitTextBox();
+    const AnnotInfo a = doc->annotations(0)[0];
+    const QSizeF needed = a.text().size(a.style(), a.box.width());
+    QVERIFY(a.box.width() >= needed.width() - 0.01);
+    QVERIFY(a.box.width() > 60);
+    QVERIFY(std::abs(a.box.height() - needed.height()) < 0.01);
+    QVERIFY(doc->pageBounds(0).adjusted(-0.01, -0.01, 0.01, 0.01).contains(a.box));
+}
+
+void WaddleTests::textBoxSizeMatchesTheDrawnText()
+{
+    const QString words = QStringLiteral("The quick brown fox jumps over the lazy dog and runs on ");
+    const QString arabic = QStringLiteral("مرحبا بالعالم هذا نص طويل لاختبار الصندوق");
+    RichText formatted(QStringLiteral("a\n\n") + words + QStringLiteral("\n") + words + QStringLiteral("\nself-explanatory g"));
+    formatted.paragraphs[2].runs[0].bold = true;
+    formatted.paragraphs[3].list = ListKind::Bulleted;
+    formatted.paragraphs[4].list = ListKind::Numbered;
+    formatted.paragraphs[4].number = 10;
+    const RichText texts[] = {QStringLiteral("gjpq"), words.repeated(3), QStringLiteral("a\n\n") + words + QStringLiteral("\nend g"),
+                              QStringLiteral("self-explanatory well-known up-to-date g"), arabic, formatted};
+    for (const char* font : {"Helv", "TiRo", "Cour"}) {
+        for (const RichText& text : texts) {
+            auto doc = openDoc(writeTextPdf(QStringLiteral("boxsize.pdf"), QString()));
+            const TextStyle style{QString::fromLatin1(font), 14, Qt::black};
+            const QSizeF needed = text.size(style, 123);
+            const auto drawn = [&] {   // the lowest row with any of it
+                const QImage img = RenderQueue::render(doc.get(), 0, doc->pageBounds(0), 2, 0, false, QRect());
+                for (int y = img.height() - 1; y >= 0; --y)
+                    for (int x = 0; x < img.width(); ++x)
+                        if (img.pixelColor(x, y).value() < 160) return y;
+                return 0;
+            };
+            // A box of that size shows as much as one that is far bigger.
+            QVERIFY(doc->addFreeText(0, QRectF(50, 50, 123, 600), text, style));
+            const int all = drawn();
+            QVERIFY(all > 100);
+            doc->undo();
+            QVERIFY(doc->addFreeText(0, QRectF(50, 50, 123, needed.height()), text, style));
+            QVERIFY2(std::abs(drawn() - all) <= 1, qPrintable(text.plain()));
+            doc->undo();
+            if (text == RichText(arabic)) continue;   // the width of Arabic is a guess
+            QVERIFY(doc->addFreeText(0, QRectF(50, 50, 123, needed.height() - 16.8), text, style));
+            QVERIFY2(drawn() < all - 5, qPrintable(text.plain()));
+        }
+    }
+}
+
+void WaddleTests::textBoxEditorMatchesThePage()
+{
+    const RichText plain(QStringLiteral("Typing_looks_like_the_result"));
+    RichText bold = plain, numbered = plain;
+    bold.paragraphs[0].runs[0].bold = bold.paragraphs[0].runs[0].italic = true;
+    numbered.paragraphs[0].list = ListKind::Numbered;
+    numbered.paragraphs[0].number = 3;
+    auto doc = openDoc(writeTextPdf(QStringLiteral("boxlook.pdf"), QString()));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    // Where the text is in the viewport.
+    const auto ink = [&] {
+        const QImage img = view.viewport()->grab().toImage();
+        const double dpr = img.devicePixelRatio();
+        QRect r;
+        const QRect box = view.pageRectToView(0, QRectF(100, 100, 300, 30)).toAlignedRect();
+        for (int y = int(box.top() * dpr); y < int(box.bottom() * dpr); ++y)
+            for (int x = int(box.left() * dpr); x < int(box.right() * dpr); ++x)
+                if (isRed(img.pixelColor(x, y))) r |= QRect(x, y, 1, 1);
+        return QRectF(QPointF(r.topLeft()) / dpr, QSizeF(r.size()) / dpr);
+    };
+    for (const char* font : {"Helv", "TiRo", "Cour"}) {
+        for (const auto& [text, zoom] : {std::pair(plain, 0.9), std::pair(plain, 1.0), std::pair(plain, 1.27),
+                                         std::pair(bold, 1.27), std::pair(numbered, 1.27)}) {
+            const QByteArray what = QByteArray(font) + ' ' + QByteArray::number(zoom) + ' ' + text.plain().toUtf8();
+            view.setZoom(zoom);
+            view.goToPage(0);
+            QVERIFY(doc->addFreeText(0, QRectF(100, 100, 300, 30), text, {QString::fromLatin1(font), 14, Qt::red}));
+            QRectF page;
+            QTRY_VERIFY2((page = ink()).width() > 100, what);
+            view.annotations()->editTextBox(0, 0);
+            QTest::qWait(300);
+            openTextBox(view)->setCursorWidth(0);
+            const QRectF typed = ink();
+            view.annotations()->cancelTextBox();
+            QVERIFY2(near(typed, page, 2.1), what + qPrintable(QDebug::toString(typed) + QDebug::toString(page)));
+            QVERIFY(doc->deleteAnnot(0, 0));
+        }
+    }
+}
+
+void WaddleTests::textBoxLinesBreakAsOnThePage()
+{
+    const QString text = QStringLiteral("A well-known up-to-date self-explanatory https://a.io/some/path and/or either/neither "
+                                        "one\u2014two three\u2013four ab\nlast-line of-it ends-here\n\nMum");
+    auto doc = openDoc(writeTextPdf(QStringLiteral("boxlines.pdf"), QString()));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    for (const char* font : {"Helv", "TiRo", "Cour"}) {
+        for (const auto& [width, zoom] : {std::pair(190.0, 1.0), std::pair(230.0, 1.27), std::pair(301.5, 0.9)}) {
+            const TextStyle style{QString::fromLatin1(font), 14, Qt::red};
+            const QRectF box(100, 100, width, RichText(text).size(style, width).height());
+            const int lines = qRound(box.height() / (1.2 * style.size));
+            view.setZoom(zoom);
+            view.goToPage(0);
+            // Where each line starts and ends in the viewport.
+            const auto ink = [&] {
+                const QImage img = view.viewport()->grab().toImage();
+                const double dpr = img.devicePixelRatio();
+                QVector<QPointF> ends;
+                for (int i = 0; i < lines; ++i) {
+                    const QRect row = view.pageRectToView(0, QRectF(90, box.top() + (i + 0.1) * 1.2 * style.size, 480, 0.8 * style.size)).toRect();
+                    QPointF end(1e9, -1);
+                    for (int y = int(row.top() * dpr); y < int(row.bottom() * dpr); ++y)
+                        for (int x = int(row.left() * dpr); x < int(row.right() * dpr); ++x)
+                            if (isRed(img.pixelColor(x, y))) end = {std::min(end.x(), x / dpr), std::max(end.y(), x / dpr)};
+                    ends.append(end);
+                }
+                return ends;
+            };
+            QVERIFY(doc->addFreeText(0, box, text, style));
+            QVector<QPointF> page;
+            QTRY_VERIFY((page = ink())[0].y() > 0);
+            view.annotations()->editTextBox(0, 0);
+            QTest::qWait(100);
+            QTextEdit* editor = openTextBox(view);
+            QVERIFY(editor->cursorWidth() > 0);
+            QVERIFY(!editor->document()->isUndoAvailable());   // it would take out the text
+            editor->setCursorWidth(0);
+            const QVector<QPointF> typed = ink();
+            for (int i = 0; i < lines; ++i) {
+                const QString what = QStringLiteral("%1 %2, line %3: %4 to %5, %6 to %7").arg(QLatin1String(font)).arg(width).arg(i)
+                    .arg(page[i].x()).arg(page[i].y()).arg(typed[i].x()).arg(typed[i].y());
+                QVERIFY2(std::abs(typed[i].x() - page[i].x()) < 2.1 && std::abs(typed[i].y() - page[i].y()) < 2.6, qPrintable(what));
+            }
+            // The caret goes where the user clicks, and can go on after a space at the end.
+            int last = 0;
+            for (QTextBlock b = editor->document()->firstBlock(); b.isValid(); b = b.next()) {
+                for (int i = 0; i < b.layout()->lineCount(); ++i) {
+                    const int start = b.position() + b.layout()->lineAt(i).textStart();
+                    QCOMPARE(editor->cursorForPosition(QPoint(1, int((last + 0.5) * 1.2 * style.size * view.logicalScale()))).position(), start);
+                    ++last;
+                }
+            }
+            QCOMPARE(last, lines);
+            editor->moveCursor(QTextCursor::End);
+            const int before = editor->cursorRect().x();
+            QTest::keyClicks(editor, QStringLiteral("  "));
+            QVERIFY(editor->cursorRect().x() > before + 4);
+            QTest::keyClick(editor, Qt::Key_Z, Qt::ControlModifier);
+            QCOMPARE(editor->toPlainText(), text);
+            // What an input method composes takes part in the line breaks.
+            const int length = editor->document()->lastBlock().layout()->lineCount();
+            QInputMethodEvent compose(QStringLiteral(" composed-text").repeated(6),
+                                      {{QInputMethodEvent::Cursor, 3, 1, {}}});
+            QApplication::sendEvent(editor, &compose);
+            QVERIFY(editor->document()->lastBlock().layout()->lineCount() > length);
+            QCOMPARE(editor->toPlainText(), text);
+            view.viewport()->grab();
+            QInputMethodEvent commit;
+            commit.setCommitString(QStringLiteral(" done"));
+            QApplication::sendEvent(editor, &commit);
+            QCOMPARE(editor->toPlainText(), text + QStringLiteral(" done"));
+            QCOMPARE(editor->document()->lastBlock().layout()->lineCount(), length);
+            view.annotations()->cancelTextBox();
+            QVERIFY(doc->deleteAnnot(0, 0));
+        }
+    }
+}
+
+void WaddleTests::textBoxDoubleClickInSelectMode()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("boxselect.pdf"), 1));
+    const QRectF start(300, 40, 150, 60);
+    QVERIFY(doc->addFreeText(0, start, QStringLiteral("Select"), kHelv14));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    const QPointF pos = view.pageToView(0, start.center());
+    clickMouse(view, view, pos);
+    QCOMPARE(view.annotations()->selectedType(), int(PDF_ANNOT_FREE_TEXT));
+    QVERIFY(!view.annotations()->isEditingTextBox());
+    sendMouse(view, QEvent::MouseButtonDblClick, pos, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+    QVERIFY(openTextBox(view));
+    view.annotations()->commitTextBox();
+
+    // A selected box has handles too.
+    QTest::qWait(QApplication::doubleClickInterval() + 50);
+    clickMouse(view, view, pos);
+    const QPointF corner = view.pageRectToView(0, start).adjusted(-4, -4, 4, 4).bottomRight();
+    dragMouse(view, view, corner, corner + QPointF(30, 30) * view.logicalScale());
+    view.annotations()->commitTextBox();
+    QVERIFY(near(doc->annotations(0)[0].box, start.adjusted(0, 0, 30, 30)));
+}
+
+void WaddleTests::richTextRoundTrip()
+{
+    RichText text(QStringLiteral("a <b> & \"c\"\n\none\ntwo\ntail  end"));
+    text.paragraphs[0].add({QStringLiteral(" bold"), true});
+    text.paragraphs[0].add({QStringLiteral(" all"), true, true, true});
+    text.paragraphs[2].list = ListKind::Bulleted;
+    text.paragraphs[3].list = ListKind::Numbered;
+    text.paragraphs[3].number = 12;
+    text.paragraphs[3].runs[0].underline = true;
+    QCOMPARE(text.plain(), QStringLiteral("a <b> & \"c\" bold all\n\n\u2022 one\n12. two\ntail  end"));
+    const RichText back = RichText::read(text.plain(), text.xhtml(kHelv14), RichText::defaultStyle(kHelv14));
+    QVERIFY2(back == text, qPrintable(back.xhtml(kHelv14)));
+
+    QVERIFY(!RichText(QStringLiteral("\u2022 typed\n1. by hand")).isFormatted());
+    QCOMPARE(RichText(QStringLiteral("a\r\nb\rc")).plain(), QStringLiteral("a\nb\nc"));
+    QVERIFY(text.has(TextFormat::Bold) == false);
+    RichText bullets(QStringLiteral("x\n\ny"));
+    bullets.paragraphs[0].list = bullets.paragraphs[2].list = ListKind::Bulleted;
+    QVERIFY(bullets.has(TextFormat::BulletedList));   // the empty line doesn't count
+    QVERIFY(!bullets.has(TextFormat::NumberedList));
+}
+
+void WaddleTests::richTextFromOtherPrograms()
+{
+    // As Acrobat writes it.
+    const QString style = QStringLiteral("font: bold Helvetica,sans-serif 12.0pt; text-align:left; color:#E52237 ");
+    const QString xhtml = QStringLiteral(
+        "<?xml version=\"1.0\"?><body xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\" "
+        "xfa:APIVersion=\"Acrobat:11.0.0\" xfa:spec=\"2.0.2\">\n<p dir=\"ltr\"><span style=\"font-weight:normal\">one </span>"
+        "<span style=\"font-style:italic;text-decoration:underline\">two</span></p>\n<p>three<br/>four</p></body>");
+    const QString contents = QStringLiteral("one two\rthree\rfour");
+    const RichText text = RichText::read(contents, xhtml, style);
+    QCOMPARE(text.plain(), QStringLiteral("one two\nthree\nfour"));
+    QCOMPARE(text.paragraphs[0].runs, (QVector<TextRun>{{QStringLiteral("one ")}, {QStringLiteral("two"), true, true, true}}));
+    QCOMPARE(text.paragraphs[2].runs, (QVector<TextRun>{{QStringLiteral("four"), true}}));
+    // The plain text wins if the other one is broken or out of date.
+    QVERIFY(RichText::read(contents, xhtml.chopped(10), style) == RichText(contents));
+    QVERIFY(RichText::read(QStringLiteral("new"), xhtml, style) == RichText(QStringLiteral("new")));
+
+    QString body = xhtml;
+    body.replace(u'(', QLatin1String("\\(")).replace(u')', QLatin1String("\\)"));
+    auto doc = openDoc(writeRawPdf(QStringLiteral("acrobatbox.pdf"), {
+        QStringLiteral("<< /Type /Catalog /Pages 2 0 R >>"), QStringLiteral("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        QStringLiteral("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >>"),
+        QStringLiteral("<< /Type /Annot /Subtype /FreeText /Rect [72 600 272 680] /Contents (one two\\rthree\\rfour) "
+                       "/DA (/Helv 12 Tf 0 g) /DS (%1) /RC (%2) >>").arg(style, body)}));
+    // Moving it in the editor leaves the formatted text as it is, even what Waddle doesn't know.
+    AnnotInfo a = doc->annotations(0)[0];
+    QCOMPARE(a.xhtml, xhtml);
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.annotations()->editTextBox(0, 0);
+    view.annotations()->moveOpenBox(view.pageToView(0, QPointF(100, 150)));
+    view.annotations()->updateBoxDrag(view.pageToView(0, QPointF(120, 150)));
+    view.annotations()->commitTextBox();
+    const AnnotInfo moved = doc->annotations(0)[0];
+    QVERIFY(near(moved.box, a.box.translated(20, 0)));
+    QCOMPARE(moved.xhtml, xhtml);
+    QCOMPARE(moved.xhtmlStyle, a.xhtmlStyle);
+}
+
+void WaddleTests::textBoxFormatting()
+{
+    const QString path = writeTextPdf(QStringLiteral("boxformat.pdf"), QString());
+    auto doc = openDoc(path);
+    {
+        DocumentView view(doc);
+        view.resize(900, 700);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowActive(&view));
+        AnnotationController* annots = view.annotations();
+        annots->beginTextBox(0, QPointF(100, 100));
+        annots->updateTextBox(QPointF(300, 140));
+        annots->endTextBox();
+        QTextEdit* editor = openTextBox(view);
+        // For what is typed next.
+        QTest::keyClicks(editor, QStringLiteral("plain "));
+        QTest::keyClick(editor, Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(annots->hasTextFormat(TextFormat::Bold));
+        QTest::keyClicks(editor, QStringLiteral("bold"));
+        QTest::keyClick(editor, Qt::Key_B, Qt::ControlModifier);
+        QTest::keyClicks(editor, QStringLiteral(" word"));
+        QVERIFY(!annots->hasTextFormat(TextFormat::Bold));
+        // For the word around the caret.
+        QTest::keyClick(editor, Qt::Key_Left);
+        QTest::keyClick(editor, Qt::Key_I, Qt::ControlModifier);
+        QVERIFY(annots->hasTextFormat(TextFormat::Italic));
+        // For the selection.
+        QTest::keyClick(editor, Qt::Key_Home);
+        QTest::keyClick(editor, Qt::Key_Right, Qt::ControlModifier | Qt::ShiftModifier);
+        QTest::keyClick(editor, Qt::Key_U, Qt::ControlModifier);
+        QVERIFY(annots->hasTextFormat(TextFormat::Underline));
+        QVERIFY(!annots->hasTextFormat(TextFormat::Italic));
+        annots->commitTextBox();
+        doc->save();
+    }
+    const QVector<TextRun> expected{{QStringLiteral("plain "), false, false, true}, {QStringLiteral("bold"), true},
+                                    {QStringLiteral(" ")}, {QStringLiteral("word"), false, true}};
+    doc = openDoc(path);
+    AnnotInfo a = doc->annotations(0)[0];
+    QCOMPARE(a.contents, QStringLiteral("plain bold word"));
+    QCOMPARE(a.text().paragraphs[0].runs, expected);
+
+    // A new color, size or font keeps it, and opening the box without a change keeps the document clean.
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    view.annotations()->editTextBox(0, 0);
+    view.annotations()->commitTextBox();
+    QVERIFY(!doc->canUndo());
+    QVERIFY(doc->setAnnotColor(0, 0, Qt::red));
+    QVERIFY(doc->setAnnotFontSize(0, 0, 20));
+    view.annotations()->editTextBox(0, 0);
+    TextStyle style = *view.annotations()->textStyle();
+    style.font = QStringLiteral("TiRo");
+    view.annotations()->setTextStyle(style);
+    view.annotations()->commitTextBox();
+    a = doc->annotations(0)[0];
+    QCOMPARE(a.text().paragraphs[0].runs, expected);
+    QCOMPARE(a.style(), (TextStyle{QStringLiteral("TiRo"), 20, Qt::red}));
+    QCOMPARE(a.xhtmlStyle, QStringLiteral("font-family:Times;font-size:20.00pt;color:#ff0000"));
+
+    // A selected box: all of its text. Without formatting it is a plain box again.
+    for (TextFormat f : {TextFormat::Bold, TextFormat::Italic, TextFormat::Underline}) {
+        view.annotations()->selectAnnotation(0, 0);
+        QVERIFY(!view.annotations()->hasTextFormat(f));
+        view.annotations()->toggleTextFormat(f);
+        view.annotations()->commitTextBox();
+        view.annotations()->selectAnnotation(0, 0);
+        QVERIFY(view.annotations()->hasTextFormat(f));
+        view.annotations()->toggleTextFormat(f);
+        view.annotations()->commitTextBox();
+    }
+    a = doc->annotations(0)[0];
+    QCOMPARE(a.contents, QStringLiteral("plain bold word"));
+    QVERIFY(a.xhtml.isEmpty());
+    QVERIFY(a.xhtmlStyle.isEmpty());
+    doc->undo();   // one step for all that happened while it was open
+    QVERIFY(doc->annotations(0)[0].text().has(TextFormat::Underline));
+}
+
+void WaddleTests::textBoxLists()
+{
+    auto doc = openDoc(writeTextPdf(QStringLiteral("boxlists.pdf"), QString()));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowActive(&view));
+    AnnotationController* annots = view.annotations();
+    annots->beginTextBox(0, QPointF(100, 100));
+    annots->updateTextBox(QPointF(300, 140));
+    annots->endTextBox();
+    QTextEdit* editor = openTextBox(view);
+    annots->toggleTextFormat(TextFormat::NumberedList);
+    QVERIFY(annots->isTextBoxBlank());
+    QTest::keyClicks(editor, QStringLiteral("one"));
+    QTest::keyClick(editor, Qt::Key_Return);   // goes on with the list
+    QVERIFY(annots->hasTextFormat(TextFormat::NumberedList));
+    QTest::keyClicks(editor, QStringLiteral("three"));
+    QTest::keyClick(editor, Qt::Key_Home);
+    QTest::keyClicks(editor, QStringLiteral("two"));
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTest::keyClick(editor, Qt::Key_End);
+    QTest::keyClick(editor, Qt::Key_Return);
+    QTest::keyClick(editor, Qt::Key_Return);   // on an empty item it ends the list
+    QVERIFY(!annots->hasTextFormat(TextFormat::NumberedList));
+    QTest::keyClicks(editor, QStringLiteral("after"));
+    annots->commitTextBox();
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("1. one\n2. two\n3. three\nafter"));
+    QCOMPARE(annotationsMarkdown(QStringLiteral("t"), {{0, QStringLiteral("1"), doc->annotations(0)[0]}}),
+             QStringLiteral("# Annotations: t\n\n## Page 1\n\n- **Text box:** 1. one 2. two 3. three after\n"));
+
+    annots->editTextBox(0, 0);
+    editor = openTextBox(view);
+    QCOMPARE(editor->toPlainText(), QStringLiteral("one\ntwo\nthree\nafter"));   // the numbers aren't text
+    // Backspace at the start of an item takes it out of the list, which goes on after it.
+    QTest::keyClick(editor, Qt::Key_Home, Qt::ControlModifier);
+    QTest::keyClick(editor, Qt::Key_Down);
+    QTest::keyClick(editor, Qt::Key_Backspace);
+    annots->commitTextBox();
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("1. one\ntwo\n2. three\nafter"));
+    annots->editTextBox(0, 0);
+    annots->commitTextBox();
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("1. one\ntwo\n2. three\nafter"));
+
+    // Lines that are selected, from one kind to the other, and back to none.
+    annots->editTextBox(0, 0);
+    openTextBox(view)->selectAll();
+    annots->toggleTextFormat(TextFormat::BulletedList);
+    QVERIFY(annots->hasTextFormat(TextFormat::BulletedList));
+    QTest::keyClick(openTextBox(view), Qt::Key_Z, Qt::ControlModifier);
+    QVERIFY(!annots->hasTextFormat(TextFormat::BulletedList));
+    openTextBox(view)->selectAll();
+    annots->toggleTextFormat(TextFormat::BulletedList);
+    annots->commitTextBox();
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("\u2022 one\n\u2022 two\n\u2022 three\n\u2022 after"));
+    annots->selectAnnotation(0, 0);
+    annots->toggleTextFormat(TextFormat::BulletedList);
+    annots->commitTextBox();
+    QCOMPARE(doc->annotations(0)[0].contents, QStringLiteral("one\ntwo\nthree\nafter"));
+    QVERIFY(doc->annotations(0)[0].xhtml.isEmpty());
+
+    // Only the marker is left: nothing to keep.
+    annots->editTextBox(0, 0);
+    openTextBox(view)->clear();
+    annots->toggleTextFormat(TextFormat::BulletedList);
+    annots->commitTextBox();
+    QVERIFY(doc->annotations(0).isEmpty());
+}
+
+void WaddleTests::formattedTextAfterUndo()
+{
+    RichText text(QStringLiteral("The quick brown fox"));
+    text.paragraphs[0].runs[0].bold = true;
+    const TextStyle courier{QStringLiteral("Cour"), 20, Qt::black};
+    const QRectF box(50, 50, 400, 30);
+    const auto render = [](Document* doc) { return RenderQueue::render(doc, 0, doc->pageBounds(0), 1, 0, false, QRect()); };
+    auto fresh = openDoc(writeTextPdf(QStringLiteral("fontfresh.pdf"), QString()));
+    QVERIFY(fresh->addFreeText(0, box, text, courier));
+    const QImage expected = render(fresh.get());
+
+    auto doc = openDoc(writeTextPdf(QStringLiteral("fontundo.pdf"), QString()));
+    QVERIFY(doc->addFreeText(0, box, text, courier));
+    doc->undo();
+    // Takes the object numbers that the fonts had.
+    QVERIFY(doc->addFreeText(0, QRectF(50, 400, 400, 30), text, {QStringLiteral("TiRo"), 20, Qt::white}));
+    QVERIFY(doc->addFreeText(0, box, text, courier));
+    QCOMPARE(render(doc.get()), expected);
+    doc->undo();
+    doc->redo();
+    QCOMPARE(render(doc.get()), expected);
+}
+
+void WaddleTests::hiddenAnnotationIsNotDrawn()
+{
+    auto doc = openDoc(writeTextPdf(QStringLiteral("hidden.pdf"), QString()));
+    QVERIFY(doc->addInk(0, {{QPointF(100, 100), QPointF(200, 100)}}, 6, Qt::red));
+    QVERIFY(doc->addInk(0, {{QPointF(100, 200), QPointF(200, 200)}}, 6, Qt::blue));
+    const auto count = [&](bool (*matches)(QColor)) {
+        return countPixels(RenderQueue::render(doc.get(), 0, doc->pageBounds(0), 1, 0, false, QRect()), matches);
+    };
+    const quint64 version = doc->pageVersion(0);
+    doc->hideAnnot(0, 0);
+    QVERIFY(doc->pageVersion(0) != version);
+    QCOMPARE(count(isRed), 0);
+    QVERIFY(count(isBlue) > 100);
+    doc->showAnnots();
+    QVERIFY(count(isRed) > 100);
+    doc->hideAnnot(0, 0);
+    QVERIFY(doc->addNote(0, QPointF(400, 400), QStringLiteral("edit"), Qt::yellow));   // shows it again
+    QVERIFY(count(isRed) > 100);
+}
+
+void WaddleTests::textBoxToolbar()
+{
+    const TextStyle before = ToolOptions::instance().textStyle();
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QVERIFY(w.openFile(makePdf(QStringLiteral("boxbar.pdf"), 1)));
+    QTest::qWait(50);
+    auto* textBar = w.findChild<QWidget*>(QStringLiteral("textBar"));
+    auto* font = w.findChild<QComboBox*>(QStringLiteral("textFontBox"));
+    auto* size = w.findChild<QDoubleSpinBox*>(QStringLiteral("textSizeBox"));
+    auto* color = w.findChild<QToolButton*>(QStringLiteral("textColorButton"));
+    auto* penWidth = w.findChild<QDoubleSpinBox*>(QStringLiteral("penWidthBox"));
+    QVERIFY(textBar && font && size && color && penWidth);
+    QVERIFY(textBar->isHidden());
+    for (QAction* a : w.actions())
+        if (a->shortcut() == QKeySequence(Qt::Key_T)) a->trigger();
+    QTRY_VERIFY(textBar->isVisible());
+    QVERIFY(font->isVisible());
+    QVERIFY(size->isVisible());
+    QVERIFY(color->isVisible());
+    QVERIFY(!penWidth->isVisible());
+
+    DocumentView& view = *w.findChild<DocumentView*>();
+    clickMouse(w, view, view.pageToView(0, QPointF(100, 40)));
+    QVERIFY(openTextBox(view));
+    QTest::keyClicks(openTextBox(view), QStringLiteral("Styled"));
+
+    // Typing a size, then Enter to go on with the text.
+    size->setFocus();
+    size->selectAll();
+    QTest::keyClicks(size, QStringLiteral("30"));
+    QVERIFY(view.annotations()->isEditingTextBox());
+    QTest::keyClick(size, Qt::Key_Return);
+    QVERIFY(openTextBox(view));
+    // A font from the list, with the mouse.
+    font->setFocus();
+    font->showPopup();
+    QTest::qWait(50);
+    QVERIFY(view.annotations()->isEditingTextBox());
+    font->view()->setCurrentIndex(font->model()->index(1, 0));
+    QTest::keyClick(font->view(), Qt::Key_Return);
+    QTRY_VERIFY(openTextBox(view));
+    // A color from the menu (8 swatches + separator + More Colors…).
+    QVERIFY(color->menu());
+    QCOMPARE(color->menu()->actions().size(), 10);
+    for (int i = 0; i < 8; ++i) QVERIFY(color->menu()->actions().at(i)->isIconVisibleInMenu());
+    QVERIFY(!color->menu()->actions().last()->isIconVisibleInMenu());
+    QTimer::singleShot(100, this, [&] {
+        QVERIFY(view.annotations()->isEditingTextBox());
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        menu->actions().at(2)->trigger();   // red
+        menu->close();
+    });
+    color->showMenu();
+    QVERIFY(openTextBox(view));
+    QCOMPARE(openTextBox(view)->toPlainText(), QStringLiteral("Styled"));
+    view.annotations()->commitTextBox();
+    const AnnotInfo a = view.document()->annotations(0).value(0);
+    QCOMPARE(a.contents, QStringLiteral("Styled"));
+    QCOMPARE(a.font, QStringLiteral("TiRo"));
+    QCOMPARE(a.fontSize, 30.0f);
+    QCOMPARE(a.color, QColor(229, 57, 53));
+    QVERIFY(a.box.height() >= 36 - 0.01);
+
+    // The next box looks the same. Undo with a box open gives up that box only.
+    QCOMPARE(ToolOptions::instance().textStyle(), (TextStyle{QStringLiteral("TiRo"), 30, QColor(229, 57, 53)}));
+    clickMouse(w, view, view.pageToView(0, QPointF(100, 200)));
+    QVERIFY(openTextBox(view));
+    QTest::keyClicks(openTextBox(view), QStringLiteral("x"));
+    for (QAction* act : w.actions())
+        if (act->shortcut() == QKeySequence(QKeySequence::Undo)) act->trigger();
+    QVERIFY(!view.annotations()->isEditingTextBox());
+    QCOMPARE(view.document()->annotations(0).size(), 1);
+
+    view.document()->undo();
+    ToolOptions::instance().setTextStyle(before);
+    Settings::saveToolOptions();
+}
+
+void WaddleTests::textBoxToolbarOnSelectedBox()
+{
+    const TextStyle before = ToolOptions::instance().textStyle();
+    const QString path = makePdf(QStringLiteral("boxbarselect.pdf"), 1);
+    {
+        auto doc = openDoc(path);
+        QVERIFY(doc->addFreeText(0, QRectF(300, 40, 150, 30), QStringLiteral("Green"), {QStringLiteral("Cour"), 20, Qt::green}));
+        doc->save();
+    }
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QVERIFY(w.openFile(path));
+    QTest::qWait(50);
+    DocumentView& view = *w.findChild<DocumentView*>();
+    auto* textBar = w.findChild<QWidget*>(QStringLiteral("textBar"));
+    auto* size = w.findChild<QDoubleSpinBox*>(QStringLiteral("textSizeBox"));
+    QVERIFY(textBar && size);
+    QVERIFY(!textBar->isVisible());
+    clickMouse(w, view, view.pageToView(0, QPointF(400, 55)));
+    QVERIFY(textBar->isVisible());
+    QCOMPARE(size->value(), 20.0);
+
+    // Three steps of the size are one change to undo.
+    size->setFocus();
+    for (int i = 0; i < 3; ++i) size->stepUp();
+    QCOMPARE(QApplication::focusWidget(), size);
+    clickMouse(w, view, view.pageToView(0, QPointF(300, 200)));
+    AnnotInfo a = view.document()->annotations(0)[0];
+    QCOMPARE(a.fontSize, 23.0f);
+    QCOMPARE(a.font, QStringLiteral("Cour"));   // the rest is as it was
+    QCOMPARE(a.color, QColor(Qt::green));
+    QVERIFY(!textBar->isVisible());
+    view.document()->undo();
+    QCOMPARE(view.document()->annotations(0)[0].fontSize, 20.0f);
+    QVERIFY(!view.document()->canUndo());
+    ToolOptions::instance().setTextStyle(before);
+    Settings::saveToolOptions();
+}
+
+void WaddleTests::textBoxFormatButtons()
+{
+    const QString path = makePdf(QStringLiteral("boxbuttons.pdf"), 1);
+    {
+        auto doc = openDoc(path);
+        QVERIFY(doc->addFreeText(0, QRectF(300, 40, 150, 30), QStringLiteral("Buttons"), kHelv14));
+        doc->save();
+    }
+    MainWindow w;
+    w.resize(1200, 800);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowActive(&w));
+    QVERIFY(w.openFile(path));
+    QTest::qWait(50);
+    auto* header = w.findChild<QFrame*>(QStringLiteral("header"));
+    auto* textBar = w.findChild<QWidget*>(QStringLiteral("textBar"));
+    QVERIFY(header && textBar);
+    DocumentView& view = *w.findChild<DocumentView*>();
+    QVector<QToolButton*> formats;
+    for (const char* name : {"Bold", "Italic", "Underline", "Bulleted List", "Numbered List"})
+        for (QToolButton* b : textBar->findChildren<QToolButton*>())
+            if (b->defaultAction() && b->defaultAction()->text() == QLatin1String(name)) formats.append(b);
+    QCOMPARE(formats.size(), 5);
+    const auto visibleFormats = [&] {
+        return std::count_if(formats.begin(), formats.end(), [](QToolButton* b) { return b->isVisible(); });
+    };
+    QCOMPARE(visibleFormats(), 0);
+    for (QAction* a : w.actions())
+        if (a->shortcut() == QKeySequence(Qt::Key_T)) a->trigger();
+    QVERIFY(textBar->isVisible());
+    QCOMPARE(visibleFormats(), 0);   // not for the tool alone
+
+    clickMouse(w, view, view.pageToView(0, QPointF(320, 50)));
+    QVERIFY(openTextBox(view));
+    QCOMPARE(visibleFormats(), 5);
+    openTextBox(view)->selectAll();
+    QTest::mouseClick(formats[0], Qt::LeftButton);
+    QVERIFY(openTextBox(view));
+    QVERIFY(formats[0]->isChecked());
+    QVERIFY(!formats[1]->isChecked());
+    QTest::mouseClick(formats[3], Qt::LeftButton);
+    QVERIFY(formats[3]->isChecked());
+    // Ctrl+B is the text's here, and sets no bookmark.
+    QTest::keyClick(w.windowHandle(), Qt::Key_B, Qt::ControlModifier);
+    QVERIFY(!formats[0]->isChecked());
+    QVERIFY(Settings::bookmarks(path).isEmpty());
+
+    // All 8 controls stay visible and unclipped down to 400 px at base-size = 12.
+    QVector<QWidget*> controls;
+    for (QWidget* child : textBar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+        if (child->property(AnnotationController::kKeepsTextBoxOpen).toBool()) controls.append(child);
+    QCOMPARE(controls.size(), 8);
+    for (int width : {590, 480, 400}) {
+        w.resize(width, 660);
+        QTest::qWait(20);
+        QCOMPARE(w.width(), width);
+        QVERIFY(header->minimumSizeHint().width() <= 590);
+        for (QWidget* c : controls) {
+            QVERIFY2(c->isVisible(), qPrintable(QStringLiteral("%1 hidden at %2px").arg(c->objectName()).arg(width)));
+            QVERIFY2(c->geometry().right() < textBar->width(),
+                     qPrintable(QStringLiteral("%1 right=%2 >= textBar width=%3 at %4px")
+                                    .arg(c->objectName()).arg(c->geometry().right()).arg(textBar->width()).arg(width)));
+        }
+    }
+    QVERIFY(openTextBox(view));
+    view.annotations()->commitTextBox();
+    QCOMPARE(visibleFormats(), 0);
+    QCOMPARE(view.document()->annotations(0)[0].contents, QStringLiteral("\u2022 Buttons"));
+    view.document()->undo();
 }
 
 void WaddleTests::abandonedMoveLeavesNoOffset()
@@ -2889,7 +3808,8 @@ void WaddleTests::annotationDetailsAndEdits()
         const auto quads = doc->highlightSelection(0, QPointF(60, 80), QPointF(300, 105));
         QVERIFY(doc->addMarkup(0, MarkupKind::Highlight, quads, Qt::yellow));
         QVERIFY(doc->addInk(0, {{QPointF(300, 300), QPointF(350, 350)}}, 2.0f, Qt::red));
-        QVERIFY(doc->addFreeText(0, QRectF(60, 500, 200, 40), QStringLiteral("box"), 12, Qt::black));
+        QVERIFY(doc->addFreeText(0, QRectF(60, 500, 200, 40), QStringLiteral("box"),
+                                 {QStringLiteral("Helv"), 12, Qt::black}));
 
         auto annots = doc->annotations(0, true);
         QCOMPARE(annots.size(), 3);
@@ -3761,7 +4681,8 @@ void WaddleTests::printDocument()
     const QString plainPath = makePdf(QStringLiteral("print-plain.pdf"), 1);
     auto plain = openDoc(plainPath);
     auto marked = openDoc(plainPath);
-    QVERIFY(marked->addFreeText(0, QRectF(80, 250, 350, 80), QStringLiteral("Printed annotation"), 32.0f, Qt::blue));
+    QVERIFY(marked->addFreeText(0, QRectF(80, 250, 350, 80), QStringLiteral("Printed annotation"),
+                                {QStringLiteral("Helv"), 32, Qt::blue}));
 
     auto printedPlain = printToPdf(plain.get(), QStringLiteral("out-plain.pdf"), {0});
     auto printedMarked = printToPdf(marked.get(), QStringLiteral("out-marked.pdf"), {0});
@@ -3828,7 +4749,8 @@ void WaddleTests::printPreview()
     // blocks only shows up here as a slow open, on a machine where CUPS is slow.)
     const QString srcPath = makePdf(QStringLiteral("preview-src.pdf"), 4, true);
     auto doc = openDoc(srcPath);
-    QVERIFY(doc->addFreeText(2, QRectF(80, 250, 350, 80), QStringLiteral("Preview annotation"), 32.0f, Qt::red));
+    QVERIFY(doc->addFreeText(2, QRectF(80, 250, 350, 80), QStringLiteral("Preview annotation"),
+                             {QStringLiteral("Helv"), 32, Qt::red}));
     const bool printersKnown = !DocumentPrinter::cachedPrinters().isEmpty();
 
     QElapsedTimer openTimer;
@@ -4226,6 +5148,35 @@ void WaddleTests::mainWindowScreenshot()
         QTest::qWait(1000);
         QVERIFY(w.grab().save(outDir + QStringLiteral("/waddle-dark.png")));
         tab->view()->setDarkMode(false);
+        // An open rich text box, and the same box committed on the page.
+        AnnotationController* annots = tab->view()->annotations();
+        for (QAction* act : w.actions())
+            if (act->shortcut() == QKeySequence(Qt::Key_T)) act->trigger();
+        annots->beginTextBox(0, QPointF(300, 130));
+        annots->updateTextBox(QPointF(500, 190));
+        annots->endTextBox();
+        if (auto* editor = qobject_cast<QTextEdit*>(QApplication::focusWidget())) {
+            QTest::keyClicks(editor, QStringLiteral("A text box with enough words to need a few lines, "));
+            QTest::keyClick(editor, Qt::Key_B, Qt::ControlModifier);
+            QTest::keyClicks(editor, QStringLiteral("gjpqy"));
+            QTest::keyClick(editor, Qt::Key_Return);
+            annots->toggleTextFormat(TextFormat::NumberedList);
+            QTest::keyClicks(editor, QStringLiteral("Bold first item"));
+            QTest::keyClick(editor, Qt::Key_Return);
+            QTest::keyClick(editor, Qt::Key_B, Qt::ControlModifier);
+            QTest::keyClick(editor, Qt::Key_U, Qt::ControlModifier);
+            QTest::keyClicks(editor, QStringLiteral("Underlined second item"));
+            QTest::keyClick(editor, Qt::Key_Return);
+            annots->toggleTextFormat(TextFormat::BulletedList);
+            QTest::keyClick(editor, Qt::Key_U, Qt::ControlModifier);
+            QTest::keyClick(editor, Qt::Key_I, Qt::ControlModifier);
+            QTest::keyClicks(editor, QStringLiteral("Italic point"));
+            QTest::qWait(200);
+            QVERIFY(w.grab().save(outDir + QStringLiteral("/waddle-textbox-open.png")));
+            annots->commitTextBox();
+            QTest::qWait(1000);
+            QVERIFY(w.grab().save(outDir + QStringLiteral("/waddle-textbox.png")));
+        }
     }
 }
 
@@ -4779,6 +5730,11 @@ void WaddleTests::markupBarFollowsOmarchyThemeAndFitsNarrowWindow()
              qPrintable(QStringLiteral("18px bar=%1 viewport=%2")
                             .arg(QDebug::toString(bar->geometry()), QDebug::toString(view->viewport()->rect()))));
     QVERIFY(!bar->geometry().contains(view->pageToView(0, centerPt).toPoint()));
+    if (const QString shotDir = qEnvironmentVariable("WADDLE_SCREENSHOT_DIR"); !shotDir.isEmpty()) {
+        QVERIFY(QDir().mkpath(shotDir));
+        QTest::qWait(200);
+        QVERIFY(w.grab().save(shotDir + QStringLiteral("/f78-18px-590-markupbar.png")));
+    }
 
     // Clicking near the left and right ends of a wide line clamps cleanly inside the viewport with look().px(4) pad.
     const auto wideQuads = doc->highlightSelection(0, QPointF(50, 156), QPointF(540, 156));
@@ -4800,6 +5756,110 @@ void WaddleTests::markupBarFollowsOmarchyThemeAndFitsNarrowWindow()
 
     QTest::keyClick(view, Qt::Key_Escape);
     QVERIFY(!bar->isVisible());
+}
+
+void WaddleTests::textBoxBarFitsOmarchyAndRescalesLive()
+{
+    ScopedTestTheme scoped(12);
+    const QString path = makePdf(QStringLiteral("textbar-omarchy.pdf"), 1);
+    {
+        auto doc = openDoc(path);
+        QVERIFY(doc->addFreeText(0, QRectF(80, 120, 220, 40), QStringLiteral("Omarchy rich text"), kHelv14));
+        doc->save();
+    }
+    MainWindow w;
+    w.resize(590, 660);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(w.openFile(path));
+    QCoreApplication::processEvents();
+    QCOMPARE(w.width(), 590);
+
+    auto* header = w.findChild<QFrame*>(QStringLiteral("header"));
+    auto* textBar = w.findChild<QWidget*>(QStringLiteral("textBar"));
+    auto* fontBox = w.findChild<QComboBox*>(QStringLiteral("textFontBox"));
+    auto* colorBtn = w.findChild<QToolButton*>(QStringLiteral("textColorButton"));
+    auto* sizeBox = w.findChild<QDoubleSpinBox*>(QStringLiteral("textSizeBox"));
+    auto* view = w.findChild<DocumentView*>();
+    QVERIFY(header && textBar && fontBox && colorBtn && sizeBox && view);
+    QVERIFY(!textBar->isVisible());
+
+    // Open the text box so all 8 controls are visible.
+    view->annotations()->editTextBox(0, 0);
+    QCoreApplication::processEvents();
+    QVERIFY(textBar->isVisible());
+
+    QVector<QWidget*> controls;
+    for (QWidget* child : textBar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+        if (child->property(AnnotationController::kKeepsTextBoxOpen).toBool()) controls.append(child);
+    QCOMPARE(controls.size(), 8);
+
+    const auto checkFit = [&](int targetWidth, int expectedIconPx) {
+        w.resize(targetWidth, 660);
+        QCoreApplication::processEvents();
+        QCOMPARE(w.width(), targetWidth);
+        QVERIFY2(header->minimumSizeHint().width() <= 590,
+                 qPrintable(QStringLiteral("header minWidth=%1 > 590").arg(header->minimumSizeHint().width())));
+        QCOMPARE(colorBtn->iconSize(), QSize(expectedIconPx, expectedIconPx));
+        for (QWidget* c : controls) {
+            QVERIFY2(c->isVisible(), qPrintable(QStringLiteral("%1 hidden at %2px").arg(c->objectName()).arg(targetWidth)));
+            QVERIFY2(c->geometry().right() < textBar->width(),
+                     qPrintable(QStringLiteral("%1 right=%2 >= textBar=%3 (window=%4)")
+                                    .arg(c->objectName()).arg(c->geometry().right()).arg(textBar->width()).arg(targetWidth)));
+        }
+        // "Helvetica" and "96.0 pt" must not be clipped.
+        const QFontMetrics fm(QApplication::font());
+        QVERIFY2(fontBox->width() >= fm.horizontalAdvance(QStringLiteral("Helvetica")) + look().px(30),
+                 qPrintable(QStringLiteral("fontBox width=%1 too tight for Helvetica").arg(fontBox->width())));
+        QLineEdit* sizeEdit = sizeBox->findChild<QLineEdit*>();
+        QVERIFY(sizeEdit);
+        QVERIFY2(sizeEdit->contentsRect().width() >= fm.horizontalAdvance(QStringLiteral("96.0 pt")),
+                 qPrintable(QStringLiteral("sizeEdit width=%1 < 96.0 pt advance=%2")
+                                .arg(sizeEdit->contentsRect().width())
+                                .arg(fm.horizontalAdvance(QStringLiteral("96.0 pt")))));
+    };
+
+    checkFit(590, 16);
+    checkFit(400, 16);
+
+    // Live switch to base-size = 18 (1.5x): all 8 controls rescale and still fit unclipped in 590 px!
+    scoped.writeBaseSize(18);
+    QTRY_COMPARE(look().textScale, 1.5);
+    checkFit(590, 24);
+    if (const QString shotDir = qEnvironmentVariable("WADDLE_SCREENSHOT_DIR"); !shotDir.isEmpty()) {
+        QVERIFY(QDir().mkpath(shotDir));
+        // Format part of the open box so the format buttons show checked state too.
+        auto* ed = view->viewport()->findChild<QTextEdit*>();
+        if (ed) {
+            ed->selectAll();
+            view->annotations()->toggleTextFormat(TextFormat::Bold);
+            view->annotations()->toggleTextFormat(TextFormat::BulletedList);
+        }
+        QTest::qWait(300);
+        QVERIFY(w.grab().save(shotDir + QStringLiteral("/f78-18px-590-open-box.png")));
+    }
+
+    // Dark page text in open editor follows Omarchy dark tint and updates live on theme change.
+    view->setDarkMode(true);
+    QCoreApplication::processEvents();
+    auto* editor = view->viewport()->findChild<QTextEdit*>();
+    QVERIFY(editor);
+    const QColor darkInkBefore = editor->palette().color(QPalette::Text);
+    QCOMPARE(darkInkBefore, RenderQueue::darkInk());
+    scoped.writeColors("mode = \"dark\"\naccent = \"#ebcb8b\"\nbackground = \"#2e3440\"\n"
+                       "dark_background = \"#242933\"\nlighter_background = \"#3b4252\"\n"
+                       "foreground = \"#d8dee9\"\nbright_foreground = \"#eceff4\"\n");
+    QTRY_COMPARE(look().accent, QColor(QStringLiteral("#ebcb8b")));
+    QCoreApplication::processEvents();
+    QCOMPARE(editor->palette().color(QPalette::Text), RenderQueue::darkInk());
+    QVERIFY(editor->palette().color(QPalette::Text) != darkInkBefore);
+    if (const QString shotDir = qEnvironmentVariable("WADDLE_SCREENSHOT_DIR"); !shotDir.isEmpty()) {
+        QTest::qWait(300);
+        QVERIFY(w.grab().save(shotDir + QStringLiteral("/f78-18px-590-darkpage-box.png")));
+    }
+
+    view->annotations()->cancelTextBox();
+    QVERIFY(!textBar->isVisible());
 }
 
 void WaddleTests::sidebarScalesLiveAndKeepsAllTabsVisible()
@@ -4951,6 +6011,11 @@ void WaddleTests::helpOverlayCtrlQQuitsAndListsShortcuts()
     QVERIFY(texts.contains(QStringLiteral("Delete")));
     QVERIFY(texts.contains(QStringLiteral("Escape")));
     QVERIFY(texts.contains(QStringLiteral("Wheel")));
+    QVERIFY(texts.contains(QStringLiteral("Bold")));
+    QVERIFY(texts.contains(QStringLiteral("Italic")));
+    QVERIFY(texts.contains(QStringLiteral("Underline")));
+    QVERIFY(texts.contains(QStringLiteral("Finish text box")));
+    QVERIFY(texts.contains(QStringLiteral("Enter")));
 
     QPointer<MainWindow> guard(w);
     QTest::keyClick(card, Qt::Key_Q, Qt::ControlModifier);

@@ -5,8 +5,12 @@
 
 #include <QHash>
 #include <QMainWindow>
+#include <QPair>
 #include <QPointer>
 #include <QVector>
+
+#include <functional>
+#include <optional>
 
 class DocumentTab;
 class PresentationWindow;
@@ -82,6 +86,14 @@ private:
     void setTool(ToolMode tool);
     void chooseToolColor();
     void updateColorButton();
+    QPixmap colorDot(const QColor& color, int size) const;
+    void updateTextColorMenuIcons();
+    std::optional<TextStyle> textBoxStyle() const;   // of the open or selected text box
+    bool hasTextOptions() const;
+    void changeTextStyle(const std::function<void(TextStyle&)>& change);
+    void setTextColor(const QColor& color);
+    void focusTextBox();
+    void updateTextFormatButtons();
     void startPresentation(bool fromCurrent);
     void toggleFullScreen();
     void openDialog();
@@ -120,6 +132,19 @@ private:
     QComboBox* m_zoomBox;
     QToolButton* m_colorButton = nullptr;
     QDoubleSpinBox* m_widthBox;
+
+    // contextual text box sub-row inside the header
+    QWidget* m_textBar = nullptr;
+    QHBoxLayout* m_textBarLayout = nullptr;
+    QComboBox* m_fontBox = nullptr;
+    QToolButton* m_textColorButton = nullptr;
+    QMenu* m_textColorMenu = nullptr;
+    QVector<QPair<QAction*, QColor>> m_textColorActions;
+    QDoubleSpinBox* m_textSizeBox = nullptr;
+    QWidget* m_formatLine = nullptr;
+    QHash<TextFormat, QAction*> m_formatActions;   // bold, lists and so on
+    QVector<QToolButton*> m_formatButtons;
+    QVector<QToolButton*> m_textBarButtons;
 
     // actions
     QAction *m_open, *m_save, *m_saveAs, *m_closeTabAct, *m_reopenAct, *m_quit;

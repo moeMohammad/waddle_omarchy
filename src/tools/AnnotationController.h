@@ -8,11 +8,12 @@
 #include <QPointer>
 
 #include <memory>
+#include <optional>
 
 class DocumentView;
 class MarkupBar;
 class QPainter;
-class QTextEdit;
+class TextBoxEditor;
 
 // Creates, selects, moves and deletes annotations for one view. Strokes and
 // drags are previewed in Qt and committed to MuPDF once, on release.
@@ -31,15 +32,37 @@ public:
     // Sticky notes
     void createNote(int page, QPointF pt);
 
-    // Text boxes: drag a rectangle, then type into an overlay editor
+    // Text boxes: drag a rectangle, then type into an overlay editor. The same editor
+    // opens for a box that is already on the page, which is hidden meanwhile.
     void beginTextBox(int page, QPointF pt);
     void updateTextBox(QPointF pt);
     void endTextBox();
+    void abandonTextBox();   // instead of endTextBox
+    void editTextBox(int page, int index, std::optional<QPointF> caret = {});   // caret: where the user clicked, in the view
     void commitTextBox();
     void cancelTextBox();
     bool isEditingTextBox() const { return !m_editor.isNull(); }
+    bool isTextBoxBlank() const;
+    bool isTextBox(int page, int index) const;
     static QString removeText(int type);   // what to call deleting an annotation of this type
     void positionEditor();                 // after the page moved in the view: the editor or the markup bar
+    void focusEditor();
+
+    // The handles and the frame around the open or selected text box. Positions are in the view.
+    bool beginBoxDrag(QPointF pos);   // false if there is nothing to grab
+    void moveOpenBox(QPointF pos);    // starts a move from anywhere
+    void updateBoxDrag(QPointF pos);
+    void endBoxDrag();
+    std::optional<Qt::CursorShape> boxCursor(QPointF pos) const;
+
+    // The open or selected text box. Changing a selected one opens it.
+    std::optional<TextStyle> textStyle() const;
+    void setTextStyle(const TextStyle& style);
+    // Bold, lists and so on: of what is selected in the open box, or of all of a selected box.
+    bool hasTextFormat(TextFormat format) const;
+    void toggleTextFormat(TextFormat format);
+    // Widgets with this property (and their popups) can take the focus without closing the editor.
+    static constexpr const char* kKeepsTextBoxOpen = "keepsTextBoxOpen";
 
     // Pen
     void beginStroke(int page, QPointF pt, double pressure);
@@ -69,7 +92,7 @@ public:
     void paintRecent(QPainter& p, int page, quint64 version) const;
     void forgetRecent(int page, quint64 version);
     void clearRecent(int page = -1);
-    void paintLive(QPainter& p, const QRectF& clip);   // in-progress pen stroke
+    void paintLive(QPainter& p, const QRectF& clip);   // over all pages: in-progress pen stroke, text box handles
 
 public slots:
     void editSelectedNote();
@@ -81,6 +104,8 @@ public slots:
 signals:
     void changed();
     void textBoxEditingChanged();   // an overlay editor opened or closed
+    void textStyleChanged();        // textStyle() is another box's now, or nobody's
+    void textFormatChanged();       // hasTextFormat() may return something else
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
@@ -95,7 +120,17 @@ private:
         Qt::PenCapStyle cap = Qt::RoundCap;
     };
 
+    void openEditor(const RichText& text);
     void positionMarkupBar();
+    void openExisting(int page, int index, const std::optional<TextStyle>& style);
+    void closeEditor();
+    void fitBox();
+    void onFocusChanged(QWidget* old, QWidget* now);
+    void paintBoxFrame(QPainter& p);
+    QRectF boxFrame() const;
+    QVector<QPoint> boxHandles(const QRectF& frame) const;
+    QRectF boxGrip(const QRectF& frame) const;
+    std::optional<QPoint> boxPartAt(QPointF pos) const;
     bool editTextDialog(const QString& title, QString* text, bool* deleteRequested);
     double strokeWidth() const;
     void updateLine();
@@ -120,7 +155,18 @@ private:
     QPointF m_boxStart, m_boxEnd;
     bool m_boxDragging = false;
     QRectF m_boxRect;
-    QPointer<QTextEdit> m_editor;
+    double m_boxMinHeight = 0;      // as the user made it; the text can need more
+    TextStyle m_boxStyle;
+    QPointer<TextBoxEditor> m_editor;
+    AnnotInfo m_boxOriginal;        // index -1 for a new box
+    RichText m_boxOriginalText;     // as the editor shows it
+    TextStyle m_boxOriginalStyle;
+    struct {
+        bool active = false;
+        QPoint handle;              // page directions: -1, 0 or 1 each; 0,0 moves the box
+        QPointF start;
+        QRectF rect;
+    } m_boxDrag;
 
     // selected annotation
     int m_selPage = -1;

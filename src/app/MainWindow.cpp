@@ -9,6 +9,7 @@
 #include "omarchy/Theme.h"
 #include "present/PresentationWindow.h"
 #include "tools/AnnotationController.h"
+#include "tools/TextBoxEditor.h"
 #include "view/DocumentTab.h"
 #include "view/DocumentView.h"
 
@@ -136,6 +137,7 @@ MainWindow::MainWindow()
 
     if (!restoreGeometry(Settings::windowGeometry())) resize(1200, 900);
     updateActions();
+    updateColorButton();
 }
 
 MainWindow::~MainWindow()
@@ -187,10 +189,16 @@ void MainWindow::createActions()
     m_quit->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Q), QKeySequence(Qt::Key_Q)});
 
     m_undo = make(tr("&Undo"), nullptr, QKeySequence::Undo, [this] {
-        if (auto* t = currentTab()) t->document()->undo();
+        if (auto* t = currentTab()) {
+            t->view()->annotations()->commitTextBox();   // undoing would change the box under the editor
+            t->document()->undo();
+        }
     });
     m_redo = make(tr("&Redo"), nullptr, QKeySequence(), [this] {
-        if (auto* t = currentTab()) t->document()->redo();
+        if (auto* t = currentTab()) {
+            t->view()->annotations()->commitTextBox();
+            t->document()->redo();
+        }
     });
     m_redo->setShortcuts({QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z), QKeySequence(Qt::CTRL | Qt::Key_Y)});
     m_copy = make(tr("&Copy"), nullptr, QKeySequence::Copy, withView([](DocumentView* v) { v->copySelection(); }));
@@ -411,37 +419,42 @@ QWidget* MainWindow::createHeader()
 {
     auto* header = new HeaderFrame(this);
     header->setObjectName(QStringLiteral("header"));
-    auto* row = new QHBoxLayout(header);
+    auto* headerLayout = new QVBoxLayout(header);
+    headerLayout->setContentsMargins(0, 0, 0, 0);
+    headerLayout->setSpacing(0);
+
+    auto* primary = new QWidget(header);
+    auto* row = new QHBoxLayout(primary);
     m_headerLayout = row;
     auto addGap = [this, row] {
         auto* sp = new QSpacerItem(look().px(6), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
         m_headerSpacers.append(sp);
         row->addSpacerItem(sp);
     };
-    auto button = [this, header](QAction* action) {
-        auto* b = new QToolButton(header);
+    auto button = [this, primary](QAction* action) {
+        auto* b = new QToolButton(primary);
         b->setDefaultAction(action);
         b->setToolButtonStyle(Qt::ToolButtonIconOnly);
         b->setFocusPolicy(Qt::NoFocus);
         m_iconButtons.append(b);
         return b;
     };
-    auto line = [header] {
-        auto* l = new QWidget(header);
+    auto line = [](QWidget* parent, int heightPx) {
+        auto* l = new QWidget(parent);
         l->setObjectName(QStringLiteral("headerLine"));
         l->setAttribute(Qt::WA_StyledBackground);
-        l->setFixedSize(1, look().px(18));
+        l->setFixedSize(1, look().px(heightPx));
         return l;
     };
 
     m_sidebarButton = button(m_sidebar);
     row->addWidget(m_sidebarButton);
     addGap();
-    m_title = new ElidedLabel(QStringLiteral("Waddle"), header);
+    m_title = new ElidedLabel(QStringLiteral("Waddle"), primary);
     m_title->setObjectName(QStringLiteral("title"));
     m_title->setTextFormat(Qt::PlainText);
     row->addWidget(m_title, 1);
-    m_readOnly = new QLabel(tr("Read-only"), header);
+    m_readOnly = new QLabel(tr("Read-only"), primary);
     m_readOnly->setObjectName(QStringLiteral("dim"));
     m_readOnly->setToolTip(tr("Only PDF documents can be annotated and saved"));
     row->addWidget(m_readOnly);
@@ -449,7 +462,7 @@ QWidget* MainWindow::createHeader()
     row->addWidget(m_saveButton);
     addGap();
 
-    m_pageEdit = new QLineEdit(header);
+    m_pageEdit = new QLineEdit(primary);
     m_pageEdit->setObjectName(QStringLiteral("pageEdit"));
     m_pageEdit->setAlignment(Qt::AlignRight);
     m_pageEdit->setToolTip(tr("Current page (Ctrl+G)"));
@@ -471,10 +484,10 @@ QWidget* MainWindow::createHeader()
         });
     };
     leave(m_pageEdit);
-    m_pageCount = new QLabel(header);
+    m_pageCount = new QLabel(primary);
     m_pageCount->setObjectName(QStringLiteral("dim"));
 
-    m_zoomBox = new QComboBox(header);
+    m_zoomBox = new QComboBox(primary);
     m_zoomBox->setObjectName(QStringLiteral("zoomBox"));
     m_zoomBox->setEditable(true);
     m_zoomBox->setInsertPolicy(QComboBox::NoInsert);
@@ -510,7 +523,7 @@ QWidget* MainWindow::createHeader()
     leave(m_zoomBox);
 
     // The tools, or in a narrow window one button that shows the tool in use.
-    m_toolRow = new QWidget(header);
+    m_toolRow = new QWidget(primary);
     m_toolRow->setObjectName(QStringLiteral("toolRow"));
     auto* tools = new QHBoxLayout(m_toolRow);
     m_toolRowLayout = tools;
@@ -518,7 +531,7 @@ QWidget* MainWindow::createHeader()
     tools->setSpacing(look().px(2));
     for (QAction* a : m_toolGroup->actions())
         if (ToolMode(a->data().toInt()) != ToolMode::Browse) tools->addWidget(button(a));
-    m_toolButton = new QToolButton(header);
+    m_toolButton = new QToolButton(primary);
     m_toolButton->setFocusPolicy(Qt::NoFocus);
     m_toolButton->setPopupMode(QToolButton::InstantPopup);
     m_toolButton->setToolTip(tr("Tools"));
@@ -529,20 +542,21 @@ QWidget* MainWindow::createHeader()
     m_toolButton->setMenu(toolMenu);
     m_iconButtons.append(m_toolButton);
 
-    m_colorButton = new QToolButton(header);
+    m_colorButton = new QToolButton(primary);
     m_colorButton->setToolTip(tr("Annotation color"));
     connect(m_colorButton, &QToolButton::clicked, this, &MainWindow::chooseToolColor);
     m_colorButton->setFocusPolicy(Qt::NoFocus);
     m_iconButtons.append(m_colorButton);
 
-    m_widthBox = new QDoubleSpinBox(header);
+    m_widthBox = new QDoubleSpinBox(primary);
+    m_widthBox->setObjectName(QStringLiteral("penWidthBox"));
     m_widthBox->setRange(0.5, 24);
     m_widthBox->setSingleStep(0.5);
     m_widthBox->setDecimals(1);
     m_widthBox->setSuffix(tr(" pt"));
+    m_widthBox->setToolTip(tr("Pen width"));
     connect(m_widthBox, &QDoubleSpinBox::valueChanged, this, [this](double v) {
-        if (currentTool() == ToolMode::FreeText) ToolOptions::instance().fontSize = v;
-        else ToolOptions::instance().penWidth = v;
+        ToolOptions::instance().penWidth = v;
         Settings::saveToolOptions();
         for (MainWindow* w : g_windows)
             if (w != this) w->updateColorButton();   // here it would rewrite the number being typed
@@ -553,7 +567,7 @@ QWidget* MainWindow::createHeader()
     row->addWidget(m_toolRow);
     row->addWidget(m_toolButton);
     addGap();
-    m_toolLine = line();
+    m_toolLine = line(primary, 18);
     row->addWidget(m_toolLine);
     addGap();
     row->addWidget(m_pageEdit);
@@ -561,14 +575,14 @@ QWidget* MainWindow::createHeader()
     addGap();
     row->addWidget(m_zoomBox);
     addGap();
-    m_findLine = line();
+    m_findLine = line(primary, 18);
     row->addWidget(m_findLine);
     addGap();
     m_findButton = button(m_find);
     row->addWidget(m_findButton);
     m_presentButton = button(m_presentStart);
     row->addWidget(m_presentButton);
-    m_menuButton = new QToolButton(header);
+    m_menuButton = new QToolButton(primary);
     m_menuButton->setIcon(omarchyIcon("menu"));
     m_menuButton->setToolTip(tr("Menu (F10)"));
     m_menuButton->setFocusPolicy(Qt::NoFocus);
@@ -578,6 +592,101 @@ QWidget* MainWindow::createHeader()
     connect(new QShortcut(QKeySequence(Qt::Key_F10), this), &QShortcut::activated, m_menuButton,
             &QToolButton::showMenu);
     row->addWidget(m_menuButton);
+    headerLayout->addWidget(primary);
+
+    // Contextual sub-row for text boxes, hidden until the Text Box tool or a text box is active.
+    m_textBar = new QWidget(header);
+    m_textBar->setObjectName(QStringLiteral("textBar"));
+    m_textBar->setAttribute(Qt::WA_StyledBackground);
+    m_textBar->hide();
+    m_textBarLayout = new QHBoxLayout(m_textBar);
+
+    m_fontBox = new QComboBox(m_textBar);
+    m_fontBox->setObjectName(QStringLiteral("textFontBox"));
+    m_fontBox->setToolTip(tr("Font"));
+    m_fontBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    for (const auto& [name, family] : {std::pair("Helv", "Helvetica"), std::pair("TiRo", "Times"), std::pair("Cour", "Courier")})
+        m_fontBox->addItem(QString::fromLatin1(family), QString::fromLatin1(name));
+    connect(m_fontBox, &QComboBox::activated, this, [this] {
+        changeTextStyle([this](TextStyle& s) { s.font = m_fontBox->currentData().toString(); });
+        focusTextBox();
+    });
+
+    m_textColorButton = new QToolButton(m_textBar);
+    m_textColorButton->setObjectName(QStringLiteral("textColorButton"));
+    m_textColorButton->setToolTip(tr("Text color"));
+    m_textColorButton->setFocusPolicy(Qt::NoFocus);
+    m_textColorButton->setPopupMode(QToolButton::InstantPopup);
+    m_textColorMenu = new QMenu(m_textColorButton);
+    const std::pair<QString, QColor> textColors[] = {
+        {tr("Black"), QColor(0, 0, 0)},       {tr("Gray"), QColor(117, 117, 117)}, {tr("Red"), QColor(229, 57, 53)},
+        {tr("Orange"), QColor(245, 124, 0)},  {tr("Green"), QColor(56, 142, 60)},  {tr("Blue"), QColor(25, 118, 210)},
+        {tr("Purple"), QColor(142, 36, 170)}, {tr("White"), QColor(255, 255, 255)}};
+    for (const auto& [name, color] : textColors) {
+        QAction* a = m_textColorMenu->addAction(name, this, [this, color = color] { setTextColor(color); });
+        a->setIconVisibleInMenu(true);
+        m_textColorActions.append({a, color});
+    }
+    m_textColorMenu->addSeparator();
+    QAction* moreColors = m_textColorMenu->addAction(tr("More Colors…"), this, &MainWindow::chooseToolColor);
+    moreColors->setIconVisibleInMenu(false);
+    m_textColorButton->setMenu(m_textColorMenu);
+    m_textBarButtons.append(m_textColorButton);
+
+    m_textSizeBox = new QDoubleSpinBox(m_textBar);
+    m_textSizeBox->setObjectName(QStringLiteral("textSizeBox"));
+    m_textSizeBox->setToolTip(tr("Font size"));
+    m_textSizeBox->setRange(4, 96);
+    m_textSizeBox->setSingleStep(1);
+    m_textSizeBox->setDecimals(1);
+    m_textSizeBox->setSuffix(tr(" pt"));
+    connect(m_textSizeBox, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+        changeTextStyle([v](TextStyle& s) { s.size = v; });
+    });
+    connect(m_textSizeBox, &QDoubleSpinBox::editingFinished, this, [this] {
+        if (m_textSizeBox->hasFocus()) focusTextBox();   // Enter: back to typing
+    });
+
+    m_textBarLayout->addWidget(m_fontBox);
+    m_textBarLayout->addWidget(m_textColorButton);
+    m_textBarLayout->addWidget(m_textSizeBox);
+    m_formatLine = line(m_textBar, 16);
+    m_textBarLayout->addWidget(m_formatLine);
+
+    const auto addFormat = [this](TextFormat format, const char* icon, const QString& text, QKeySequence::StandardKey key) {
+        auto* a = new QAction(omarchyIcon(icon), text, this);
+        a->setIconVisibleInMenu(false);
+        a->setCheckable(true);
+        // The editor handles the keys: outside of it they mean something else, such as Ctrl+B.
+        if (key != QKeySequence::UnknownKey)
+            a->setToolTip(QStringLiteral("%1 (%2)").arg(text, QKeySequence(key).toString(QKeySequence::NativeText)));
+        connect(a, &QAction::triggered, this, [this, format] {
+            if (auto* t = currentTab()) t->view()->annotations()->toggleTextFormat(format);
+            updateTextFormatButtons();
+            focusTextBox();
+        });
+        m_formatActions.insert(format, a);
+        auto* b = new QToolButton(m_textBar);
+        b->setDefaultAction(a);
+        b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setProperty(AnnotationController::kKeepsTextBoxOpen, true);
+        m_formatButtons.append(b);
+        m_textBarButtons.append(b);
+        m_textBarLayout->addWidget(b);
+    };
+    addFormat(TextFormat::Bold, "bold", tr("Bold"), QKeySequence::Bold);
+    addFormat(TextFormat::Italic, "italic", tr("Italic"), QKeySequence::Italic);
+    addFormat(TextFormat::Underline, "underline", tr("Underline"), QKeySequence::Underline);
+    addFormat(TextFormat::BulletedList, "list-bullet", tr("Bulleted List"), QKeySequence::UnknownKey);
+    addFormat(TextFormat::NumberedList, "list-number", tr("Numbered List"), QKeySequence::UnknownKey);
+    m_textBarLayout->addStretch(1);
+
+    // Choosing a font, size, color or format leaves the open text box alive.
+    for (QWidget* w : std::initializer_list<QWidget*>{m_fontBox, m_textColorButton, m_textSizeBox})
+        w->setProperty(AnnotationController::kKeepsTextBoxOpen, true);
+
+    headerLayout->addWidget(m_textBar);
 
     setTabOrder(m_pageEdit, m_zoomBox);
     scaleHeader();
@@ -596,6 +705,23 @@ void MainWindow::scaleHeader()
         sp->changeSize(l.px(6), 0, QSizePolicy::Fixed, QSizePolicy::Minimum);
     m_headerLayout->invalidate();
     for (QToolButton* b : std::as_const(m_iconButtons)) b->setIconSize(QSize(l.px(18), l.px(18)));
+
+    m_textBarLayout->setContentsMargins(l.px(8), l.px(4), l.px(8), l.px(4));
+    m_textBarLayout->setSpacing(l.px(2));
+    m_formatLine->setFixedSize(1, l.px(16));
+    for (QToolButton* b : std::as_const(m_textBarButtons)) b->setIconSize(QSize(l.px(16), l.px(16)));
+    const QFont appFont = QApplication::font();
+    const QFontMetrics fm(appFont);
+    for (int i = 0; i < m_fontBox->count(); ++i) {
+        QFont f = appFont;
+        f.setFamily(TextBoxEditor::pageFont(m_fontBox->itemData(i).toString()).family());
+        m_fontBox->setItemData(i, f, Qt::FontRole);
+    }
+    m_fontBox->setMinimumWidth(fm.horizontalAdvance(QStringLiteral("Helvetica")) + l.px(38));
+    m_textSizeBox->setFixedWidth(fm.horizontalAdvance(QStringLiteral("96.0 pt")) + l.px(36));
+    m_textBarLayout->invalidate();
+
+    updateTextColorMenuIcons();
     updateColorButton();
     layoutHeader();
     if (m_toast) placeToast();
@@ -605,11 +731,12 @@ void MainWindow::layoutHeader()
 {
     const double wide = width() / look().textScale;
     const bool has = currentTab();
+    const bool pdf = has && currentTab()->document()->isPdf();
     const bool allTools = has && wide >= kAllToolsWidth;
     const ToolMode tool = currentTool();
     const bool showToolOpts = has && wide >= kToolOptionsWidth;
-    const bool showColor = showToolOpts && toolHasColor(tool);
-    const bool showWidth = showToolOpts && (tool == ToolMode::Pen || tool == ToolMode::FreeText);
+    const bool showColor = showToolOpts && toolHasColor(tool) && tool != ToolMode::FreeText;
+    const bool showWidth = showToolOpts && tool == ToolMode::Pen;
     m_toolRow->setVisible(allTools);
     m_toolButton->setVisible(has && !allTools);
     m_colorButton->setVisible(showColor);
@@ -620,11 +747,15 @@ void MainWindow::layoutHeader()
         w->setVisible(has);
     m_presentButton->setVisible(has && wide >= kPresentButtonWidth);
     m_zoomBox->setVisible(has && wide >= ((showColor || showWidth) ? kZoomWithToolsWidth : kZoomBoxWidth));
+    if (m_textBar) m_textBar->setVisible(pdf && hasTextOptions());
 }
 
 bool MainWindow::event(QEvent* e)
 {
-    if (e->type() == QEvent::DevicePixelRatioChange && m_colorButton) updateColorButton();
+    if (e->type() == QEvent::DevicePixelRatioChange && m_colorButton) {
+        updateTextColorMenuIcons();
+        updateColorButton();
+    }
     return QMainWindow::event(e);
 }
 
@@ -644,7 +775,7 @@ void MainWindow::resizeEvent(QResizeEvent* e)
 void MainWindow::changeEvent(QEvent* e)
 {
     QMainWindow::changeEvent(e);
-    if (e->type() == QEvent::StyleChange && m_menuButton) scaleHeader();
+    if ((e->type() == QEvent::StyleChange || e->type() == QEvent::PaletteChange) && m_menuButton) scaleHeader();
 }
 
 // ---------------------------------------------------------------- messages & help
@@ -682,7 +813,7 @@ void MainWindow::showShortcuts()
     for (const QAction* a : m_toolGroup->actions())
         if (!a->shortcut().isEmpty()) tools << of(a);
     tools << HelpOverlay::Shortcut{tr("Delete annotation"), {tr("Delete"), tr("Backspace")}}
-          << HelpOverlay::Shortcut{tr("Clear selection"), {tr("Escape")}};
+          << HelpOverlay::Shortcut{tr("Close box, bar or selection"), {tr("Escape")}};
     new HelpOverlay(
         {{tr("Reading"),
           {{tr("Scroll"), {tr("Up"), tr("Down")}},
@@ -690,11 +821,16 @@ void MainWindow::showShortcuts()
            {tr("Next or previous page"), {tr("Right"), tr("Left")}},
            {tr("First or last page"), {tr("Home"), tr("End")}},
            of(m_goTo), of(m_goBack), of(m_goForward), of(m_bookmark), of(m_find), of(m_findNext), of(m_findPrev)}},
+         {tr("Tools"), tools},
+         {tr("Text Box"),
+          {{tr("Bold"), {QKeySequence(QKeySequence::Bold).toString(QKeySequence::NativeText)}},
+           {tr("Italic"), {QKeySequence(QKeySequence::Italic).toString(QKeySequence::NativeText)}},
+           {tr("Underline"), {QKeySequence(QKeySequence::Underline).toString(QKeySequence::NativeText)}},
+           {tr("Finish text box"), {tr("Ctrl+Enter")}}}},
          {tr("View"),
           {of(m_zoomIn), of(m_zoomOut), {tr("Zoom at cursor"), {tr("Ctrl+Wheel"), tr("Super+Wheel")}},
            of(m_zoomReset), of(m_fitWidth), of(m_fitPage), of(m_twoPage), of(m_rotateCw), of(m_rotateCcw), of(m_dark),
            of(m_sidebar, tr("Sidebar")), of(m_fullScreen), of(m_presentStart), of(m_presentCurrent)}},
-         {tr("Tools"), tools},
          {tr("Document"),
           {of(m_open), of(m_save), of(m_saveAs), of(m_print), of(m_undo), of(m_redo), of(m_copy),
            of(m_selectAll, tr("Select all text on page"))}},
@@ -778,6 +914,12 @@ bool MainWindow::openFile(const QString& path, const Settings::FileState& state)
         updateActions();
     });
     connect(tab, &DocumentTab::statusMessage, this, [this](const QString& m) { showMessage(m, 6000); });
+    connect(v->annotations(), &AnnotationController::textStyleChanged, this, [this, tab] {
+        if (tab == currentTab()) updateColorButton();
+    });
+    connect(v->annotations(), &AnnotationController::textFormatChanged, this, [this, tab] {
+        if (tab == currentTab()) updateTextFormatButtons();
+    });
     connect(tab->document(), &Document::undoStateChanged, this, [this, tab] {
         if (tab == currentTab()) updateActions();
     });
@@ -816,6 +958,7 @@ void MainWindow::closeTab(int index)
     m_tabs->removeTab(index);
     tab->deleteLater();
     updateActions();
+    updateColorButton();
 }
 
 void MainWindow::reopenClosedTab()
@@ -857,6 +1000,7 @@ void MainWindow::onCurrentTabChanged()
         m_start->setFocus();
     }
     updateActions();
+    updateColorButton();
 }
 
 void MainWindow::updateActions()
@@ -953,36 +1097,111 @@ void MainWindow::setTool(ToolMode tool)
     updateColorButton();
 }
 
-void MainWindow::updateColorButton()
+QPixmap MainWindow::colorDot(const QColor& color, int size) const
 {
-    const ToolMode tool = currentTool();
-    m_toolButton->setIcon(m_toolActions.value(int(tool))->icon());
-    const int size = look().px(18);
-    QPixmap pm(QSize(size, size) * devicePixelRatioF());
-    pm.setDevicePixelRatio(devicePixelRatioF());
+    const qreal dpr = devicePixelRatioF();
+    QPixmap pm(QSize(size, size) * dpr);
+    pm.setDevicePixelRatio(dpr);
     pm.fill(Qt::transparent);
     QPainter p(&pm);
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(QPen(look().line(128), 1));
-    p.setBrush(ToolOptions::instance().color(tool));
-    p.drawEllipse(QRectF(2, 2, size - 4, size - 4));
-    p.end();
-    m_colorButton->setIcon(QIcon(pm));
+    p.setBrush(color);
+    const double inset = std::max(1.5, size / 9.0);
+    p.drawEllipse(QRectF(inset, inset, size - 2 * inset, size - 2 * inset));
+    return pm;
+}
 
-    m_widthBox->blockSignals(true);
-    if (tool == ToolMode::FreeText) {
-        m_widthBox->setToolTip(tr("Font size"));
-        m_widthBox->setValue(ToolOptions::instance().fontSize);
-    } else {
-        m_widthBox->setToolTip(tr("Pen width"));
-        m_widthBox->setValue(ToolOptions::instance().penWidth);
+void MainWindow::updateTextColorMenuIcons()
+{
+    const int size = look().px(14);
+    for (const auto& [action, color] : std::as_const(m_textColorActions))
+        action->setIcon(QIcon(colorDot(color, size)));
+}
+
+std::optional<TextStyle> MainWindow::textBoxStyle() const
+{
+    const auto* t = currentTab();
+    return t ? t->view()->annotations()->textStyle() : std::nullopt;
+}
+
+bool MainWindow::hasTextOptions() const
+{
+    return currentTool() == ToolMode::FreeText || textBoxStyle().has_value();
+}
+
+void MainWindow::updateColorButton()
+{
+    const ToolMode tool = currentTool();
+    m_toolButton->setIcon(m_toolActions.value(int(tool))->icon());
+    m_colorButton->setIcon(QIcon(colorDot(ToolOptions::instance().color(tool), look().px(18))));
+
+    {
+        const QSignalBlocker blocker(m_widthBox);
+        if (m_widthBox->value() != ToolOptions::instance().penWidth)
+            m_widthBox->setValue(ToolOptions::instance().penWidth);
     }
-    m_widthBox->blockSignals(false);
+
+    const TextStyle style = textBoxStyle().value_or(ToolOptions::instance().textStyle());
+    m_textColorButton->setIcon(QIcon(colorDot(style.color, look().px(16))));
+    {
+        const QSignalBlocker blocker(m_fontBox);
+        const int idx = m_fontBox->findData(style.font);
+        m_fontBox->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+    {
+        const QSignalBlocker blocker(m_textSizeBox);
+        if (m_textSizeBox->value() != style.size)
+            m_textSizeBox->setValue(style.size);   // it would rewrite a number being typed
+    }
+
+    const bool hasBox = textBoxStyle().has_value();
+    m_formatLine->setVisible(hasBox);
+    for (QToolButton* b : std::as_const(m_formatButtons)) b->setVisible(hasBox);
+    updateTextFormatButtons();
     if (m_menuButton) layoutHeader();
+}
+
+void MainWindow::updateTextFormatButtons()
+{
+    const auto* t = currentTab();
+    for (auto it = m_formatActions.cbegin(); it != m_formatActions.cend(); ++it)
+        it.value()->setChecked(t && t->view()->annotations()->hasTextFormat(it.key()));
+}
+
+// For the open or selected text box, and for new ones.
+void MainWindow::changeTextStyle(const std::function<void(TextStyle&)>& change)
+{
+    TextStyle next = ToolOptions::instance().textStyle();
+    change(next);
+    ToolOptions::instance().setTextStyle(next);
+    Settings::saveToolOptions();
+    if (auto style = textBoxStyle()) {
+        change(*style);
+        currentTab()->view()->annotations()->setTextStyle(*style);
+    }
+    for (MainWindow* w : g_windows) w->updateColorButton();
+}
+
+void MainWindow::setTextColor(const QColor& color)
+{
+    changeTextStyle([&color](TextStyle& s) { s.color = color; });
+    focusTextBox();
+}
+
+void MainWindow::focusTextBox()
+{
+    if (auto* t = currentTab()) t->view()->annotations()->focusEditor();
 }
 
 void MainWindow::chooseToolColor()
 {
+    if (hasTextOptions()) {
+        const TextStyle style = textBoxStyle().value_or(ToolOptions::instance().textStyle());
+        const QColor c = QColorDialog::getColor(style.color, this, tr("Text Color"));
+        if (c.isValid()) setTextColor(c);
+        return;
+    }
     ToolMode tool = currentTool();
     if (!toolHasColor(tool)) tool = ToolMode::Highlight;
     const QColor c = QColorDialog::getColor(ToolOptions::instance().color(tool), this, tr("Annotation Color"));
@@ -998,6 +1217,7 @@ void MainWindow::startPresentation(bool fromCurrent)
 {
     auto* t = currentTab();
     if (!t) return;
+    t->view()->annotations()->commitTextBox();
     if (m_presentation) m_presentation->close();
     QScreen* screen = nullptr;
     const QString wanted = Settings::presentationScreen();

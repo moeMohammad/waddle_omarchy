@@ -14,8 +14,8 @@ A fast PDF reader with tabs and annotations that feels at home on [Omarchy](http
 - **Viewing.** Continuous, smooth scrolling, one or two pages side by side, fit width, fit page, zoom at the cursor (Ctrl+wheel, Super+wheel or pinch), rotation, dark pages, thumbnails, outline, printed page numbers and clickable links. Links that aren't web or mail addresses ask first.
 - **Mouse wheel speed.** Each notch scrolls the same distance, even during a fast roll. **Preferences (`Ctrl+,`) → Mouse wheel speed** adjusts the distance per notch in all open tabs.
 - **Navigation.** Back and forward after following a link or jumping to a page, and bookmarks per file.
-- **Text.** Select, copy, and search with highlighted results, optionally matching case or whole words.
-- **Annotations.** Highlight, underline, strike-out, sticky notes, text boxes, freehand pen with stylus pressure, and an eraser, with undo/redo. Change the colour, line width or font size of existing ones from their context menu. A sidebar lists them all and exports them to Markdown. They are saved as standard PDF annotations, so other readers show them too.
+- **Text.** Spatial and cross-page text selection (including scanned and sideways-scanned pages), copy, right-click markup, and search with highlighted results, optionally matching case or whole words.
+- **Annotations.** Highlight, underline, strike-out (live preview while dragging, click a mark to recolour or remove), sticky notes, in-place rich text boxes (Helvetica, Times or Courier, resize handles and grip, bold, italic, underline, bulleted and numbered lists), smoothed freehand pen with stylus pressure and flicker-free handoff, and an eraser, with undo/redo. A sidebar lists them all and exports them to Markdown. They are saved as standard PDF annotations (including `/RC` and `/DS` rich text), so other readers show them too.
 - **Presentation mode** on a monitor you choose, with clicker support and black/white screen.
 - **Printing** with live print preview right in the print dialog (`Ctrl+P`), Save as PDF, custom page ranges, margins, scaling, grayscale, annotations, and background printer discovery so opening Print never stalls.
 - Also opens EPUB, XPS, CBZ, FB2 and MOBI files, read-only.
@@ -69,9 +69,10 @@ To update, run `git pull` and the install script again. To uninstall, run `xargs
 | Sidebar / full screen | `F4` / `F11` |
 | Present from start / current page | `F5` / `Shift+F5` |
 | Tools: select, highlight, underline, strike, note, text, pen, eraser | `S` `H` `U` `K` `N` `T` `P` `E` |
-| Delete selected annotation / clear selection | `Delete` or `Backspace` / `Escape` |
+| In a text box: bold, italic, underline, finish | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` / `Ctrl+Enter` |
+| Delete selected annotation / close box, bar or selection | `Delete` or `Backspace` / `Escape` |
 
-In Select mode, click an annotation to select it. Drag it to move it, and press `Delete` to remove it. Click a sticky note to edit it.
+In Select mode, click an annotation to select it, double-click a text box to edit it, drag to move it, or press `Delete` to remove it. Click a highlight, underline or strike-out to recolour or remove it; click a sticky note to edit it.
 
 ## Saving
 

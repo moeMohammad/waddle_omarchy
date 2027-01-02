@@ -81,42 +81,55 @@ packaging/
   install-local.sh        Release build + install to ~/.local (the normal install path)
   build-mupdf.sh          download + build static MuPDF into third_party/mupdf
   make-icons.sh           SVG -> PNGs (rsvg-convert, else ImageMagick `magick`)
+  package-release.sh      builds Omarchy release archive (Arch `x86_64`/`aarch64` tarballs + `SHA256SUMS`)
+  set-version.sh          updates version across `CMakeLists.txt` and metainfo
+  check-version.sh        verifies version/changelog consistency before tagging a release
+  write-notices.sh        generates `THIRD_PARTY_NOTICES.md` from bundled dependency licenses
+.github/workflows/
+  ci.yml                  Arch Linux container build + offscreen test suite on every push/PR
+  release.yml             GitHub Release workflow building and uploading Omarchy tarballs + checksums
 src/
   main.cpp                app id, CLI (--new-window, headless --help/--version), single-instance, OMARCHY_LOOK_* offscreen hook, icon
   app/
-    MainWindow.*          adaptive header (minimumSizeHint fits 590 px), QTabWidget, QActions/shortcuts, menu, toasts,
-                          session, presentation launch, drag&drop, XDG activation; static list of windows
+    MainWindow.*          adaptive header (minimumSizeHint fits 590 px) with contextual `#textBar` sub-row, QTabWidget,
+                          QActions/shortcuts, menu, toasts, session, presentation launch, drag&drop, XDG activation; static list of windows
     SingleInstance.*      QLocalServer at $XDG_RUNTIME_DIR/waddle-$USER.sock; protocol: token\nfile\nfile…
-    Settings.*            QSettings wrapper: per-file state (sha1 of canonical path), recent, session, prefs, tool options
+    Settings.*            QSettings wrapper: per-file state (sha1 of canonical path), recent, session, prefs, tool options (incl. textFont)
     StartPage.*           what an empty window shows: Open… and recent files (live-rescaled on StyleChange)
     HelpOverlay.*         keyboard shortcuts card (? or F1), theme-aware scrim, balanced columns, filled from actions
     AboutDialog.*, PreferencesDialog.*
   omarchy/
     Theme.*               reads and follows Omarchy's colors, corners, text size and machine font live; look() is the current one
-    Style.*               QProxyStyle over Fusion plus the style sheet, both drawn from look()
-    Icons.*               omarchyIcon(name): the app's own outline icons, in the theme's colors
+    Style.*               QProxyStyle over Fusion plus the style sheet (`#header`, `#textBar`, `#markupBar`, `#toast`, `#card`), drawn from look()
+    Icons.*               omarchyIcon(name): the app's own 24×24 outline icons (incl. bold, italic, list-bullet, list-number, trash), in the theme's colors
   mupdf/
     MuContext.*           base fz_context with lock callbacks; thread_local clones (UI thread uses the base)
     MuError.h             MuError exception + MU_TRY macro
-    Document.*            THE MuPDF wrapper: open/auth, page bounds, display-list/stext/link caches,
-                          selection, search, outline, links, annotations, undo/redo, save/saveAs/reload
+    Document.*            THE MuPDF wrapper: open/auth, page bounds, split page/annot display-list & stext/link caches,
+                          ActualTextGuard, spatial/scan selection, search, outline, links, rich-text/multi-page annotations,
+                          hideAnnot, forgetEmbeddedFonts, undo/redo, save/saveAs/reload
+    PageText.*            spatial line/column reconstruction, cross-page selection, textUnder(quads), scanned-page & 90° rotated scan line detection
+    RichText.*            PDF FreeText rich text (`/RC` XHTML + `/DS`), MuPDF Base14 font data, exact line-breaking & sizing
     ReplacementFile.*     unique PID+random temp file beside target, fsync + atomic rename
   render/
-    RenderQueue.*         QThreadPool render jobs, priorities, generation-based cancellation, render() helper
+    RenderQueue.*         QThreadPool render jobs, priorities, generation-based cancellation, newest()/store() flicker-free version handoff, render() helper
     PageCache.*           global LRU (300 MB) of QImages + per-page "fallback" (last image at any scale, own 128 MB LRU)
   view/
     DocumentTab.*         one tab = Document + Sidebar + SearchBar + DocumentView; password prompt, save prompts,
                           event-driven file/ancestor watcher reload, per-file state, atomic Markdown export
-    DocumentView.*        QAbstractScrollArea: layout, zoom/rotation, painting, tiles, all mouse/tablet/key input
+    DocumentView.*        QAbstractScrollArea: layout, zoom/rotation, painting, tiles, recent-mark handoff, all mouse/tablet/key input
     SmoothScroller.h      cubic Bézier easing for wheel and key scrolling
-    Sidebar.*             thumbnails (ThumbnailModel), outline tree, bookmarks; rescales icons/min-width on StyleChange
+    Sidebar.*             thumbnails (RenderQueue::newest()), outline tree (preserves expansion/selection/scroll on reload), bookmarks; rescales on StyleChange
     AnnotationPane.*      sidebar list of all annotations, filled on a worker thread while visible; an edit re-reads only its page
     SearchBar.*           scaled search bar with live StyleChange sizing so match counts stay visible at 590 px
   tools/
-    ToolMode.h            ToolMode enum + ToolOptions singleton (colors, pen width, font size)
-    SelectionController.* single-page text selection
+    ToolMode.h            ToolMode enum + TextStyle/TextFormat + ToolOptions singleton (colors, pen width, text font & size)
+    SelectionController.* spatial and cross-page text selection (PageQuads)
     SearchController.*    background search, streamed results, current match
-    AnnotationController.* create/select/move/edit/delete annotations, pen stroke preview, text-box overlay editor, note dialog
+    StrokeSmoother.*      real-time centripetal Catmull-Rom + equal-step + unshrinking Gaussian smoothing and Douglas-Peucker simplification
+    MarkupBar.*           Omarchy-native floating `#markupBar` next to a clicked mark (6 colour swatches + `omarchyIcon("trash")` Remove), live StyleChange/DPR rescaling
+    TextBoxEditor.*       see-through `QTextEdit` using MuPDF Base14 fonts and custom `BoxLayout` matching MuPDF line breaks, inline B/I/U & lists
+    AnnotationController.* create/select/move/edit/delete annotations, dirty-rect smoothed pen preview + recent-mark handoff, MarkupBar, in-place rich text boxes with scaled handles & grip, note dialog
     AnnotationExport.*    Markdown export, see docs/file-format.md
   present/
     PresentationWindow.*  full-screen one-page view, keys/clicker, black/white screen, themed page overlay, screensaver inhibit (DBus)
@@ -136,7 +149,9 @@ To add a source file, list it in `add_library(waddle_core …)` in `CMakeLists.t
 ### Threading (the most important rules)
 - Each thread needs its **own `fz_context`**. Always call `MuContext::get()` and never pass a context between threads.
 - `fz_document`, `fz_page`, `pdf_annot` and stext creation may only be touched **while holding `Document::m_mutex`**. Every public `Document` method locks internally, so outside code never touches MuPDF document objects directly.
-- **Display lists can be rasterized in parallel without the lock.** `Document::displayList()` returns a *kept* reference (the caller drops it). `RenderQueue::render()` rasterizes outside the mutex.
+- **Display lists can be rasterized in parallel without the lock.** `Document::displayList()` caches page contents and `Document::annotationList()` caches annotations/widgets separately (each returns a *kept* reference that the caller drops). Editing an annotation invalidates only `m_annotLists`, so `m_lists`, `m_texts`, and `m_links` stay warm. `RenderQueue::render()` rasterizes both lists outside the mutex.
+- `Document::hideAnnot()` temporarily omits one annotation from `m_annotLists` while an in-place `TextBoxEditor` draws it instead, and `forgetEmbeddedFonts()` clears MuPDF's resource font cache on undo/redo/abandon so reused object numbers never corrupt subsequent rich-text boxes.
+- `Document::textPageLocked()` wraps MuPDF's stext device in `ActualTextGuard` to avoid MuPDF 1.26's null-font crash when `/ActualText` appears before the first character on a page.
 - Page geometry (`m_bounds`), versions and the modified flag are **UI-thread only**. Render requests carry everything a worker needs: bounds, scale, rotation, version.
 - Results go back to the UI thread through a **long-lived context object** (`RenderQueue::instance()` or `qApp`), and the `QPointer` receiver is checked there. Don't call `invokeMethod(receiver, …)` from a worker on an object that might be deleted.
 - During application shutdown a Qt post routine cancels queued page renders and waits for active workers before static destruction of `PageCache`.
@@ -156,7 +171,8 @@ To add a source file, list it in `add_library(waddle_core …)` in `CMakeLists.t
 - `RenderQueue` skips a request that is already in flight, but only for the same owner (`Request::generation`), because each owner cancels its own requests.
 - Images are `Format_RGB32`: MuPDF draws its BGRA pixels straight into the `QImage`'s memory, so a page is never copied or converted. The pixmap wrapping that memory must be dropped before the image is handed on.
 - Pages larger than 4096 physical px render as 1024 px tiles over a low-resolution base image.
-- Dark pages take the theme's colors: the darker of its background and text is the paper, the other the ink (`RenderQueue::setDarkColors`). The `dark` part of the key is a number that changes with them, and `DocumentView::changeEvent` renders again on a new palette, so `Theme` sets the colors before the palette.
+- Dark pages take the theme's colors: the darker of its background and text is the paper, the other the ink (`RenderQueue::setDarkColors`). The `dark` part of the key is a number that changes with them, and `DocumentView::changeEvent` renders again on a new palette, so `Theme` sets the colors before the palette. `AnnotationController` applies the same luminance-inversion + `fz_tint_pixmap` color mapping (`RenderQueue::darkPaper()` / `RenderQueue::darkInk()`) to live pen strokes, recent-mark handoff overlays, and open `TextBoxEditor` text so there is zero color jump on dark themes.
+- **Flicker-free annotation handoff:** `RenderQueue::newest()` serves the latest cached version of a page/tile while the new version renders, and `AnnotationController::paintRecent()` overlays newly committed strokes/marks until `forgetRecent()` drops them once the rendered image catches up (and `clearRecent()` clears them on reload/undo/edit). `RenderQueue::store()` drops older cached versions of the same page so rapid pen strokes don't evict other pages. `ThumbnailModel` uses `RenderQueue::newest()` too.
 - `++generation` (zoom, including a fit mode following a resize, rotation, dark mode, DPR change, scrolling far) makes queued jobs exit early. Change `m_zoom` only through `applyZoom()`, which does this. DPR changes arrive through `QEvent::DevicePixelRatioChange`, with a paint-time fallback check.
 
 ### Coordinates
@@ -218,8 +234,8 @@ When the watcher reports a change, `DocumentTab::onFileChanged` goes through the
 - **`qtengine` sets its own font and palette** once the event loop runs, after `Theme` has, so `Theme` watches for that and puts its own back. Offscreen `omarchy agent look app` runs clear `QT_QPA_PLATFORMTHEME` automatically and can't show this; to check `qtengine` recovery specifically, run on the real display with `OMARCHY_LOOK_SCREENSHOT=/tmp/look.png` (without `QT_QPA_PLATFORM=offscreen`).
 - **React to events, never poll.** A theme switch replaces files and folders, so `Theme::rearm` renews every watch after each change, watches the nearest existing folder, and also watches the parent of `current`. Rounding is asked for with `hyprctl` when Hyprland's event socket says `configreloaded`.
 - **No fixed colors, sizes or corners.** Take them from `look()`: colors, `px(n)` for sizes that scale with text, `radius` and `smallRadius()`. Text on the accent color is `accentForeground()`. In the style sheet they are `@name` and `{n}`. Corner rounding applies across panels, controls, tabs (`QTabBar::tab`), menus (`QMenu`), combo popups/items, tooltips (`QToolTip`), and `PresentationWindow`'s overlay. Every widget that caches a size, icon size, or pixmap (`MainWindow`, `Sidebar`, `StartPage`, `SearchBar`, `HelpOverlay`, `PrintDialog`, `AboutDialog`, `PresentationWindow`) updates on `StyleChange` (and `DevicePixelRatioChange` where pixmaps are cached). `PrintDialog` caps its width to available screen geometry so large text sizes never overflow the screen, and `AnnotationController` sizes its on-demand note dialog via `look().px(...)` while setting a dark placeholder color over FreeText inline editors' white paper background.
-- **One adaptive header, no menu bar, toolbar or status bar.** `HeaderFrame::minimumSizeHint()` stays compact (`look().px(320)`) so Wayland/Qt never clamps a ~590 px tiled window wider at any text size (`base-size` 12–18+). `layoutHeader` folds tools (and active tool options when tight) into a button/menu and hides the zoom box as width shrinks; Save shows only with unsaved changes, and the tab bar only with two or more tabs. Short messages appear over the page (`showMessage`).
-- **Keyboard first.** `?` shows the shortcuts overlay (theme-aware scrim, balanced columns, includes `Alt+1..9`, `Delete`/`Backspace`, `Escape`, `Ctrl/Super+Wheel`; `Ctrl+Q` quits directly), `/` finds, `Q` quits (asking about unsaved annotations), and `F10` opens the menu. Single-letter keys are safe in text fields via `ShortcutOverride`.
+- **One adaptive header, no menu bar, toolbar or status bar.** `HeaderFrame::minimumSizeHint()` stays compact (`look().px(320)`) so Wayland/Qt never clamps a ~590 px tiled window wider at any text size (`base-size` 12–18+). `layoutHeader` folds tools (and active tool options when tight) into a button/menu and hides the zoom box as width shrinks; Save shows only with unsaved changes, and the tab bar only with two or more tabs. When the Text Box tool is active or a text box is open/selected, a contextual `#textBar` sub-row appears beneath the primary header row (hidden during normal reading) with font (`Helvetica`/`Times`/`Courier`), an 8-swatch color menu + full picker, font size (`4–96 pt`), and checkable bold/italic/underline/bulleted-list/numbered-list buttons (shown only while a box is open or selected) — all fitting inside 590 px at `base-size` 12–18+ and 400 px at `base-size = 12`. Clicking a highlight/underline/strike-out opens the themed floating `#markupBar` next to it. Short messages appear over the page (`showMessage`).
+- **Keyboard first.** `?` shows the shortcuts overlay (theme-aware scrim, balanced columns, includes text-box `Ctrl+B`/`I`/`U`/`Ctrl+Enter`, `Alt+1..9`, `Delete`/`Backspace`, `Escape`, `Ctrl/Super+Wheel`; `Ctrl+Q` quits directly), `/` finds, `Q` quits (asking about unsaved annotations), and `F10` opens the menu. Single-letter keys are safe in text fields via `ShortcutOverride`, and `TextBoxEditor` intercepts `Ctrl+B`/`I`/`U` while open so `Ctrl+B` stays Toggle Bookmark outside text boxes.
 - Fusion with a style sheet draws no arrows in combo and spin boxes, so `Style` renders small arrow images in the theme's colors (disabled arrows in `@faint`, disabled checkmarks contrast-safe) into a temporary folder, pruning stale PNGs on reload.
 - The interface is in English only, unlike Omarchy's own apps (see [TODO.md](../TODO.md)).
 

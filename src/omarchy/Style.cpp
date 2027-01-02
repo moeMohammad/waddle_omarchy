@@ -238,6 +238,14 @@ QProgressBar::chunk { background: @accent; border-radius: @r; }
 #header QLineEdit, #header QComboBox, #header QDoubleSpinBox { background: transparent; border-color: transparent; color: @fg; }
 #header QLineEdit:hover, #header QComboBox:hover, #header QDoubleSpinBox:hover { background: @fill; }
 #header QLineEdit:focus, #header QComboBox:focus, #header QDoubleSpinBox:focus { background: @dark; border-color: @accent; }
+#textBar { border: none; border-top: 1px solid @line; }
+#textBar QToolButton { padding: {4}px; }
+#textBar QComboBox, #textBar QDoubleSpinBox {
+    background: transparent; border-color: transparent; color: @fg; padding: {4}px {6}px; }
+#textBar QComboBox:hover, #textBar QDoubleSpinBox:hover { background: @fill; }
+#textBar QComboBox:focus, #textBar QDoubleSpinBox:focus { background: @dark; border-color: @accent; }
+#textBar QComboBox::drop-down { width: {18}px; }
+#textBar QDoubleSpinBox::up-button, #textBar QDoubleSpinBox::down-button { width: {16}px; }
 #pageEdit { min-width: {46}px; max-width: {54}px; }
 #zoomBox { min-width: {112}px; max-width: {120}px; padding-right: 0; }
 #zoomBox QLineEdit { background: transparent; border: none; }
