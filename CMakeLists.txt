@@ -32,11 +32,12 @@ add_library(waddle_core STATIC
   src/omarchy/Icons.cpp src/omarchy/Style.cpp src/omarchy/Theme.cpp
   src/app/AboutDialog.cpp src/app/PreferencesDialog.cpp
   src/mupdf/MuContext.cpp src/mupdf/Document.cpp src/mupdf/ReplacementFile.cpp
+  src/mupdf/PageText.cpp
   src/render/RenderQueue.cpp src/render/PageCache.cpp
   src/view/DocumentTab.cpp src/view/DocumentView.cpp src/view/Sidebar.cpp src/view/SearchBar.cpp
   src/view/AnnotationPane.cpp
   src/tools/AnnotationController.cpp src/tools/AnnotationExport.cpp
-  src/tools/StrokeSmoother.cpp src/tools/SelectionController.cpp src/tools/SearchController.cpp
+  src/tools/MarkupBar.cpp src/tools/StrokeSmoother.cpp src/tools/SelectionController.cpp src/tools/SearchController.cpp
   src/present/PresentationWindow.cpp
   src/print/DocumentPrinter.cpp src/print/PrintDialog.cpp
 )

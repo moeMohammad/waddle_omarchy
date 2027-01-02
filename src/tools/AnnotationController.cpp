@@ -1,5 +1,6 @@
 #include "AnnotationController.h"
 
+#include "MarkupBar.h"
 #include "StrokeSmoother.h"
 #include "omarchy/Theme.h"
 #include "render/RenderQueue.h"
@@ -32,6 +33,13 @@ AnnotationController::AnnotationController(std::shared_ptr<Document> doc, Docume
 }
 
 namespace {
+MarkupKind markupKind(ToolMode tool)
+{
+    return tool == ToolMode::Highlight ? MarkupKind::Highlight
+         : tool == ToolMode::Underline ? MarkupKind::Underline
+                                       : MarkupKind::StrikeOut;
+}
+
 // As pdf-appearance.c in MuPDF draws them.
 QPainterPath markupPath(MarkupKind kind, const QuadF& q)
 {
@@ -99,26 +107,100 @@ void reportFailure(QWidget* parent, Document* doc)
 
 // ---------------------------------------------------------------- markup & notes
 
-bool AnnotationController::addMarkup(ToolMode tool, int page, const QVector<QuadF>& quads, bool replaceLast)
+bool AnnotationController::addMarkup(ToolMode tool, const QVector<PageQuads>& parts, bool replaceLast)
 {
-    if (quads.isEmpty() || !m_doc->isPdf()) return false;
-    const MarkupKind kind = tool == ToolMode::Highlight ? MarkupKind::Highlight
-                          : tool == ToolMode::Underline ? MarkupKind::Underline
-                                                        : MarkupKind::StrikeOut;
-    const QColor color = ToolOptions::instance().color(tool);
-    if (!m_doc->addMarkup(page, kind, quads, color, replaceLast)) {
+    if (parts.isEmpty() || !m_doc->isPdf()) return false;
+    if (!m_doc->addMarkup(parts, markupKind(tool), ToolOptions::instance().color(tool), replaceLast)) {
         reportFailure(m_view, m_doc.get());
         return false;
     }
-    const quint64 version = m_doc->pageVersion(page);
-    if (replaceLast)
-        m_recent.removeIf([=](const Recent& r) { return r.page == page && r.version + 1 == version; });
-    for (const QuadF& q : quads) {
-        const double height = QLineF(q.ll, q.ul).length();
-        m_recent.append({page, version, markupPath(kind, q), color,
-                         kind == MarkupKind::Highlight ? 0 : height / 16, Qt::FlatCap});
+    for (const PageQuads& part : parts) {
+        const quint64 version = m_doc->pageVersion(part.page);
+        if (replaceLast)
+            m_recent.removeIf([=](const Recent& r) { return r.page == part.page && r.version + 1 == version; });
+        for (const QuadF& q : part.quads) m_recent.append(markupLook(tool, part.page, q));
     }
     return true;
+}
+
+AnnotationController::Recent AnnotationController::markupLook(ToolMode tool, int page, const QuadF& quad) const
+{
+    const MarkupKind kind = markupKind(tool);
+    const double width = kind == MarkupKind::Highlight ? 0 : QLineF(quad.ll, quad.ul).length() / 16;
+    return {page, m_doc->pageVersion(page), markupPath(kind, quad), ToolOptions::instance().color(tool), width, Qt::FlatCap};
+}
+
+void AnnotationController::paintMarkup(QPainter& p, ToolMode tool, int page, const QVector<QuadF>& quads) const
+{
+    for (const QuadF& q : quads) {
+        if (tool != ToolMode::Highlight) {   // a line alone hardly shows which text it is
+            QColor tint = ToolOptions::instance().color(tool);
+            tint.setAlpha(45);
+            p.setPen(Qt::NoPen);
+            p.setBrush(tint);
+            p.drawPolygon(m_view->pageTransform(page).map(q.polygon()));
+        }
+        paintMark(p, markupLook(tool, page, q));
+    }
+}
+
+bool AnnotationController::isMarkup(int page, int index) const
+{
+    for (const AnnotInfo& a : m_doc->annotations(page))
+        if (a.index == index) return isTextMarkup(a.type);
+    return false;
+}
+
+QString AnnotationController::removeText(int type)
+{
+    switch (type) {
+    case PDF_ANNOT_HIGHLIGHT: return tr("Remove Highlight");
+    case PDF_ANNOT_UNDERLINE:
+    case PDF_ANNOT_SQUIGGLY: return tr("Remove Underline");
+    case PDF_ANNOT_STRIKE_OUT: return tr("Remove Strike-out");
+    default: return tr("Delete Annotation");
+    }
+}
+
+void AnnotationController::openMarkup(int page, int index, QPointF pt)
+{
+    selectAnnotation(page, index);
+    if (!isTextMarkup(m_selInfo.type)) return;
+    if (!m_markupBar) {
+        m_markupBar = new MarkupBar(m_view->viewport());
+        m_markupBar->installEventFilter(this);
+        connect(m_markupBar, &MarkupBar::removeClicked, this, &AnnotationController::deleteSelected);
+        connect(m_markupBar, &MarkupBar::colorChosen, this, [this](const QColor& color) {
+            const int page = m_selPage, index = m_selInfo.index;
+            if (!m_doc->setAnnotColor(page, index, color)) return reportFailure(m_view, m_doc.get());
+            clearRecent(page);
+            openMarkup(page, index, m_markupPos);
+        });
+    }
+    m_markupPos = pt;
+    m_markupBar->setMarkup(removeText(m_selInfo.type), m_selInfo.color);
+    m_markupBar->show();
+    m_markupBar->adjustSize();
+    positionMarkupBar();
+    m_markupBar->raise();
+}
+
+void AnnotationController::positionMarkupBar()
+{
+    if (!m_markupBar || m_selPage < 0 || m_positioningBar) return;
+    m_positioningBar = true;
+    const int pad = look().px(4);
+    const QRect room = m_view->viewport()->rect().adjusted(pad, pad, -pad, -pad);
+    m_markupBar->fitWidth(room.width());
+    const QRectF click = m_view->pageRectToView(m_selPage, QRectF(m_markupPos, QSizeF()));
+    const QSize size = m_markupBar->size();
+    const int away = look().px(16);   // leaves the line that was clicked in view
+    int y = qRound(click.top()) - away - size.height();
+    if (y < room.top()) y = qRound(click.top()) + away;
+    const int x = std::clamp(qRound(click.left()) - size.width() / 2, room.left(),
+                             std::max(room.left(), room.right() + 1 - size.width()));
+    m_markupBar->move(x, y);
+    m_positioningBar = false;
 }
 
 void AnnotationController::createNote(int page, QPointF pt)
@@ -224,6 +306,7 @@ void AnnotationController::endTextBox()
 
 void AnnotationController::positionEditor()
 {
+    if (m_markupBar && m_markupBar->isVisible()) positionMarkupBar();
     if (!m_editor) return;
     const QRectF v = m_view->pageRectToView(m_boxPage, m_boxRect);
     m_editor->setGeometry(v.toAlignedRect());
@@ -262,6 +345,8 @@ void AnnotationController::cancelTextBox()
 
 bool AnnotationController::eventFilter(QObject* watched, QEvent* event)
 {
+    if (watched == m_markupBar && event->type() == QEvent::Resize && m_markupBar->isVisible() && !m_positioningBar)
+        positionMarkupBar();
     if (watched == m_editor) {
         if (event->type() == QEvent::FocusOut) {
             const QWidget* popup = QApplication::activePopupWidget();
@@ -391,6 +476,7 @@ void AnnotationController::selectAnnotation(int page, int index)
     m_selInfo = {};
     m_moving = false;
     m_moveDelta = {};
+    if (m_markupBar) m_markupBar->hide();
     if (page >= 0 && index >= 0) {
         for (const AnnotInfo& a : m_doc->annotations(page)) {
             if (a.index != index) continue;
@@ -463,6 +549,7 @@ void AnnotationController::updateMove(QPointF pt)
 {
     if (!m_moving) return;
     m_moveDelta = pt - m_moveStart;
+    if (m_markupBar && m_moveDelta.manhattanLength() >= 0.5) m_markupBar->hide();
     emit changed();
 }
 

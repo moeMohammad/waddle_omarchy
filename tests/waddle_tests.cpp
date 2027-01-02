@@ -18,6 +18,7 @@
 #include "render/RenderQueue.h"
 #include "tools/AnnotationController.h"
 #include "tools/AnnotationExport.h"
+#include "tools/MarkupBar.h"
 #include "tools/SearchController.h"
 #include "tools/StrokeSmoother.h"
 #include "view/AnnotationPane.h"
@@ -228,6 +229,14 @@ private slots:
     void newestImageOfAPage();
     void editsKeepThePageContent();
     void recentMarksClearOnReloadAndUndo();
+    void selectionFollowsThePage_data();
+    void selectionFollowsThePage();
+    void selectionAcrossPages();
+    void selectionInScans_data();
+    void selectionInScans();
+    void highlightShowsWhileDragging();
+    void clickedMarkupCanBeRemoved();
+    void selectedTextCanBeMarkedFromTheMenu();
     void tripleClickMarksTheLineOnce();
     void handToolFollowsLinks();
     void externalLinkSchemes();
@@ -298,6 +307,7 @@ private slots:
     void shortcutCard();
     void goToPageUsesTheHeader();
     void headerFitsHalfScreenWhenThemed();
+    void markupBarFollowsOmarchyThemeAndFitsNarrowWindow();
     void sidebarScalesLiveAndKeepsAllTabsVisible();
     void presentationOverlayFollowsThemeAndPixelSize();
     void printDialogFitsAtLargeTextSize();
@@ -2005,7 +2015,7 @@ void WaddleTests::markupStaysOnScreen()
             view.setTool(tool);
             waitForRenders(view);
             const QImage before = view.viewport()->grab().toImage();
-            QVERIFY(view.annotations()->addMarkup(tool, 0, doc->highlightSelection(0, QPointF(60, 80), QPointF(300, 105))));
+            QVERIFY(view.annotations()->addMarkup(tool, {{0, doc->highlightSelection(0, QPointF(60, 80), QPointF(300, 105))}}));
             const QImage first = view.viewport()->grab().toImage();
             QVERIFY(first != before);
             waitForRenders(view);
@@ -2018,7 +2028,7 @@ void WaddleTests::markupStaysOnScreen()
             // multiply + invert + tint without a brightness jump.
             if (mode.dark && mode.paper != QColor(Qt::black) && tool == ToolMode::Highlight) {
                 const QuadF blank{{400, 80}, {540, 80}, {400, 110}, {540, 110}};
-                QVERIFY(view.annotations()->addMarkup(ToolMode::Highlight, 0, {blank}));
+                QVERIFY(view.annotations()->addMarkup(ToolMode::Highlight, {{0, {blank}}}));
                 const QPoint sample = view.pageToView(0, QPointF(470, 95)).toPoint();
                 QVERIFY(view.viewport()->rect().contains(sample));
                 const QColor recentPx = view.viewport()->grab().toImage().pixelColor(sample);
@@ -2164,6 +2174,422 @@ void WaddleTests::recentMarksClearOnReloadAndUndo()
     QCOMPARE(recentInkPixels(), 0);
     waitForRenders(view);
     QCOMPARE(differentPixels(empty, view.viewport()->grab().toImage()), 0);
+}
+
+void WaddleTests::selectionFollowsThePage_data()
+{
+    // What the file draws, a drag, and the text it should get.
+    QTest::addColumn<QString>("content");
+    QTest::addColumn<QString>("box");
+    QTest::addColumn<QPointF>("from");
+    QTest::addColumn<QPointF>("to");
+    QTest::addColumn<QString>("text");
+    const QStringList words{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"};
+    const auto word = [&](int row, int k) { return words[(row * 3 + k * (row % 2 ? 5 : 1)) % 8] + QString::number(row); };
+    const auto draw = [](double x, double y, const QString& t) {
+        return QStringLiteral("BT /F 10 Tf %1 %2 Td (%3) Tj ET\n").arg(x).arg(800 - y).arg(t);
+    };
+    const auto line = [&](int row) { return QStringList{word(row, 0), word(row, 1), word(row, 2), word(row, 3)}.join(' '); };
+    const QString page = QStringLiteral("0 0 600 800");
+
+    QString shuffled;
+    for (int i = 0; i < 20; ++i) shuffled += draw(50, 100 + 14 * ((i * 7) % 20), line((i * 7) % 20));
+    const QString threeLines = line(3) + '\n' + line(4) + '\n' + line(5);
+    QTest::newRow("lines in any order") << shuffled << page << QPointF(45, 139) << QPointF(400, 167) << threeLines;
+    QTest::newRow("upwards") << shuffled << page << QPointF(400, 167) << QPointF(45, 139) << threeLines;
+
+    QFont helvetica(QStringLiteral("Helvetica"));
+    helvetica.setPixelSize(10);
+    QStringList pieces;
+    for (int row = 0; row < 20; ++row) {
+        double x = 50;
+        for (int k = 0; k < 4; ++k) {
+            pieces.append(draw(x, 100 + 14 * row, word(row, k)));
+            x += QFontMetricsF(helvetica).horizontalAdvance(word(row, k)) + 4;
+        }
+    }
+    QString mixed;
+    for (int i = 0; i < 80; ++i) mixed += pieces[(i * 37) % 80];
+    QTest::newRow("words in any order") << mixed << page << QPointF(45, 139) << QPointF(400, 167) << threeLines;
+
+    QString rows, columns;
+    for (int row = 0; row < 20; ++row) {
+        rows += draw(50, 100 + 14 * row, line(row)) + draw(300, 100 + 14 * row, QStringLiteral("right ") + line(row));
+        columns += draw(50, 100 + 14 * row, line(row));
+    }
+    for (int row = 0; row < 20; ++row) columns += draw(300, 97 + 14 * row, QStringLiteral("right ") + line(row));
+    QTest::newRow("columns drawn row by row") << rows << page << QPointF(45, 139) << QPointF(260, 167) << threeLines;
+    QTest::newRow("end beside the column") << columns << page << QPointF(45, 139) << QPointF(283, 167) << threeLines;
+    QTest::newRow("along one row") << rows << page << QPointF(45, 139) << QPointF(560, 139)
+                                   << line(3) + QStringLiteral(" right ") + line(3);
+
+    // MuPDF leaves out letters that are narrower than a point.
+    QTest::newRow("tiny page") << QStringLiteral("0.1 0 0 0.1 0 0 cm\n") + shuffled << QStringLiteral("0 0 60 80")
+                               << QPointF(4.5, 13.9) << QPointF(40, 16.7) << threeLines;
+}
+
+void WaddleTests::selectionFollowsThePage()
+{
+    QFETCH(QString, content);
+    QFETCH(QString, box);
+    QFETCH(QPointF, from);
+    QFETCH(QPointF, to);
+    QFETCH(QString, text);
+    auto doc = openDoc(writeRawPdf(QStringLiteral("order.pdf"), {
+        QStringLiteral("<< /Type /Catalog /Pages 2 0 R >>"), QStringLiteral("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+        QStringLiteral("<< /Type /Page /Parent 2 0 R /MediaBox [%1] /Contents 4 0 R /Resources << /Font << /F << "
+                       "/Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>").arg(box),
+        QStringLiteral("<< /Length %1 >>\nstream\n%2\nendstream").arg(content.size()).arg(content)}));
+    QCOMPARE(doc->copySelection(0, from, to), text);
+    const auto quads = doc->highlightSelection(0, from, to);
+    const double size = std::abs(from.y() - to.y()) < 1 ? 10 : std::abs(from.y() - to.y()) / 2.8;
+    const double top = std::min(from.y(), to.y()) - size, bottom = std::max(from.y(), to.y()) + size;
+    for (const QuadF& q : quads) {
+        QVERIFY(q.bounds().top() > top && q.bounds().bottom() < bottom);
+        QVERIFY(q.bounds().height() > size * 0.8 && q.bounds().height() < size * 1.6);
+    }
+    // The export and the sidebar find the same text again.
+    QVERIFY(doc->addMarkup(0, MarkupKind::Highlight, quads, Qt::yellow));
+    QCOMPARE(doc->annotations(0, true)[0].quoted, text);
+}
+
+void WaddleTests::selectionAcrossPages()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("pages.pdf"), 3));
+    DocumentView view(doc);
+    view.resize(900, 900);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.setZoom(0.25);   // all of them are in view
+    QVERIFY(view.pageAt(view.pageToView(2, QPointF(300, 800))) == 2);
+    const auto drag = [&](int page, QPointF from, int toPage, QPointF to) {
+        const QPointF a = view.pageToView(page, from), b = view.pageToView(toPage, to);
+        sendMouse(view, QEvent::MouseButtonPress, a, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 4; ++i) sendMouse(view, QEvent::MouseMove, a + (b - a) * i / 4, Qt::NoButton, Qt::LeftButton);
+        sendMouse(view, QEvent::MouseButtonRelease, b, Qt::LeftButton, Qt::NoButton);
+    };
+    const auto copied = [&] {
+        QGuiApplication::clipboard()->clear();
+        view.copySelection();
+        return QGuiApplication::clipboard()->text().split(u'\n');
+    };
+    const auto line = [](int i) { return QStringLiteral("Line %1: The quick brown fox jumps over the lazy duck.").arg(i); };
+    const auto y = [](int i) { return 156 + 18 * (i - 1); };   // of that line, with the page's margin
+
+    // From line 29 on the first page to line 2 on the last one, both ways.
+    QStringList wanted{line(29), line(30), QStringLiteral("Hello Waddle page 2")};
+    for (int i = 1; i <= 30; ++i) wanted += line(i);
+    wanted += {QStringLiteral("Hello Waddle page 3"), line(1), line(2)};
+    view.setTool(ToolMode::Select);
+    drag(0, QPointF(50, y(29)), 2, QPointF(500, y(2)));
+    QCOMPARE(copied(), wanted);
+    drag(2, QPointF(500, y(2)), 0, QPointF(50, y(29)));
+    QCOMPARE(copied(), wanted);
+    // Up to the next page's margin there is nothing of it, and nothing of this page from its lower margin.
+    drag(0, QPointF(50, y(30)), 1, QPointF(300, 20));
+    QCOMPARE(copied(), QStringList(line(30)));
+    drag(0, QPointF(300, 830), 1, QPointF(500, 100));
+    QCOMPARE(copied(), QStringList(QStringLiteral("Hello Waddle page 2")));
+    // Back on the first page it is as if the drag had never left it.
+    const QPointF from = view.pageToView(0, QPointF(50, y(3))), there = view.pageToView(1, QPointF(300, y(5)));
+    const QPointF back = view.pageToView(0, QPointF(500, y(4)));
+    sendMouse(view, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+    for (QPointF pos : {there, back}) sendMouse(view, QEvent::MouseMove, pos, Qt::NoButton, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseButtonRelease, back, Qt::LeftButton, Qt::NoButton);
+    QCOMPARE(copied(), QStringList({line(3), line(4)}));
+
+    // Each page gets a mark of its own, and they are one step to undo.
+    view.setTool(ToolMode::Highlight);
+    const QPointF start = view.pageToView(0, QPointF(50, y(29))), end = view.pageToView(2, QPointF(500, y(2)));
+    waitForRenders(view);
+    const QImage before = view.viewport()->grab().toImage();
+    sendMouse(view, QEvent::MouseButtonPress, start, Qt::LeftButton, Qt::LeftButton);
+    sendMouse(view, QEvent::MouseMove, end, Qt::NoButton, Qt::LeftButton);
+    const QImage dragging = view.viewport()->grab().toImage();
+    QVERIFY(differentPixels(before, dragging) > 5000);
+    sendMouse(view, QEvent::MouseButtonRelease, end, Qt::LeftButton, Qt::NoButton);
+    QStringList quoted;
+    for (int page = 0; page < 3; ++page) {
+        const auto annots = doc->annotations(page, true);
+        QCOMPARE(annots.size(), 1);
+        quoted += annots[0].quoted.split(u'\n');
+    }
+    QCOMPARE(quoted, wanted);
+    waitForRenders(view);
+    QVERIFY(differentPixels(dragging, view.viewport()->grab().toImage()) < 500);
+    doc->undo();
+    for (int page = 0; page < 3; ++page) QVERIFY(doc->annotations(page).isEmpty());
+    QVERIFY(!doc->canUndo());
+    doc->redo();
+    for (int page = 0; page < 3; ++page) QCOMPARE(doc->annotations(page).size(), 1);
+    doc->save();
+    QVERIFY(!isDamaged(doc->path()));
+    for (int page = 0; page < 3; ++page) QCOMPARE(doc->annotations(page).size(), 1);
+
+    // If one page can't be marked, none is.
+    const QVector<QuadF> quads = doc->highlightSelection(0, QPointF(50, y(1)), QPointF(500, y(1)));
+    QTest::ignoreMessage(QtWarningMsg, QRegularExpression(QStringLiteral("^Highlight failed")));
+    QVERIFY(!doc->addMarkup({{0, quads}, {99, quads}}, MarkupKind::Highlight, Qt::yellow));
+    QCOMPARE(doc->annotations(0).size(), 1);
+}
+
+void WaddleTests::selectionInScans_data()
+{
+    QTest::addColumn<int>("turn");
+    QTest::newRow("upright") << 0;
+    QTest::newRow("lines run down the page") << 90;
+    QTest::newRow("lines run up the page") << -90;
+}
+
+// A page that is only a picture, and not quite straight.
+void WaddleTests::selectionInScans()
+{
+    QFETCH(int, turn);
+    const QString leftLine = QStringLiteral("The scanned words of the left");
+    double leftWidth = 0, wordX = 0, wordWidth = 0;
+    QImage scan(1654, 2339, QImage::Format_RGB32);   // A4 at 200 dpi
+    scan.fill(QColor(238, 235, 228));
+    {
+        QPainter p(&scan);
+        p.scale(200 / 72.0, 200 / 72.0);
+        p.rotate(0.6);
+        QFont f(QStringLiteral("DejaVu Serif"));
+        f.setPixelSize(11);
+        const QFontMetricsF fm(f);
+        leftWidth = fm.horizontalAdvance(leftLine);
+        wordWidth = fm.horizontalAdvance(QStringLiteral("scanned"));
+        wordX = 60 + fm.horizontalAdvance(QStringLiteral("The ")) + wordWidth / 2;
+        p.setFont(f);
+        p.setPen(QColor(50, 50, 60));
+        for (int row = 0; row < 20; ++row) {
+            p.drawText(QPointF(60, 100 + 16 * row), leftLine);
+            p.drawText(QPointF(330, 100 + 16 * row), QStringLiteral("and those of the right column"));
+        }
+    }
+    const QString path = m_dir.filePath(QStringLiteral("scan.pdf"));
+    {
+        QPdfWriter w(path);
+        w.setResolution(72);
+        w.setPageSize(QPageSize(QPageSize::A4));
+        w.setPageMargins({});
+        if (turn) w.setPageOrientation(QPageLayout::Landscape);
+        QPainter p(&w);
+        p.drawImage(turn ? QRectF(0, 0, 842, 595) : QRectF(0, 0, 595, 842),
+                    turn ? scan.transformed(QTransform().rotate(turn)) : scan);
+    }
+    auto doc = openDoc(path);
+    // From the upright page to the turned one.
+    const QTransform onPage = turn > 0   ? QTransform(0, 1, -1, 0, 842, 0)
+                              : turn < 0 ? QTransform(0, -1, 1, 0, 0, 595)
+                                         : QTransform();
+    const auto at = [&](double x, double y) { return onPage.map(QPointF(x, y)); };
+    const auto upright = [&](const QuadF& q) {
+        const QTransform back = onPage.inverted();
+        return QRectF(back.map(q.ul), back.map(q.lr));   // the corners must be the right ones, for underlines
+    };
+    const auto quads = doc->highlightSelection(0, at(55, 128), at(300, 163));   // rows 2 to 4
+    QCOMPARE(quads.size(), 3);
+    const double expectedRight = 60 + leftWidth;
+    for (int i = 0; i < 3; ++i) {
+        const QRectF r = upright(quads[i]);
+        QVERIFY2(std::abs(r.center().y() - (129 + 16 * i + 1.5)) < 3.5, qPrintable(QString::number(r.center().y())));
+        QVERIFY2(r.left() > 50 && r.left() < 66 && r.right() > expectedRight - 15 &&
+                     r.right() < std::min(300.0, expectedRight + 15),
+                 qPrintable(QStringLiteral("r=(%1..%2, %3..%4) expectedRight=%5")
+                                .arg(r.left()).arg(r.right()).arg(r.top()).arg(r.bottom()).arg(expectedRight)));
+        QVERIFY(r.height() > 8 && r.height() < 18);
+    }
+    QVERIFY(doc->copySelection(0, at(55, 128), at(300, 163)).isEmpty());
+    QPointF a = at(wordX, 97), b = a;
+    doc->snapSelection(0, a, b, FZ_SELECT_WORDS);   // "scanned"
+    const auto word = doc->highlightSelection(0, a, b);
+    QCOMPARE(word.size(), 1);
+    const double width = upright(word[0]).width();
+    QVERIFY2(width > wordWidth - 10 && width < wordWidth + 12,
+             qPrintable(QStringLiteral("%1 vs %2").arg(width).arg(wordWidth)));
+    QVERIFY(doc->highlightSelection(0, at(55, 800), at(56, 800)).size() <= 1);
+}
+
+void WaddleTests::highlightShowsWhileDragging()
+{
+    for (bool dark : {false, true}) {
+        for (ToolMode tool : {ToolMode::Highlight, ToolMode::Underline, ToolMode::StrikeOut}) {
+            auto doc = openDoc(makePdf(QStringLiteral("dragmark.pdf"), 1));
+            DocumentView view(doc);
+            view.resize(900, 700);
+            view.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&view));
+            view.setDarkMode(dark);
+            view.setTool(tool);
+            waitForRenders(view);
+            const QImage before = view.viewport()->grab().toImage();
+            const QPointF from = view.pageToView(0, QPointF(100, 146)), to = view.pageToView(0, QPointF(250, 182));
+            sendMouse(view, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+            sendMouse(view, QEvent::MouseMove, (from + to) / 2, Qt::NoButton, Qt::LeftButton);
+            const int half = differentPixels(before, view.viewport()->grab().toImage());
+            QVERIFY(dark || tool != ToolMode::Highlight || half > 500);   // on a dark page it is dimmer
+            sendMouse(view, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+            const QImage dragging = view.viewport()->grab().toImage();
+            QVERIFY(dragging != before && differentPixels(before, dragging) >= half);
+            sendMouse(view, QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+            QCOMPARE(doc->annotations(0).size(), 1);
+            waitForRenders(view);
+            const int changed = differentPixels(dragging, view.viewport()->grab().toImage());
+            QVERIFY2(changed < 150, qPrintable(QStringLiteral("%1 %2 %3").arg(changed).arg(int(tool)).arg(dark)));
+        }
+    }
+}
+
+void WaddleTests::clickedMarkupCanBeRemoved()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("unmark.pdf"), 1));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    const auto click = [&](QPointF pt) {
+        const QPointF pos = view.pageToView(0, pt);
+        sendMouse(view, QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view, QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+    };
+    const QPointF marked(150, 92), elsewhere(150, 400);
+    const auto bar = [&] { return view.viewport()->findChild<MarkupBar*>(); };
+    for (ToolMode tool : {ToolMode::Highlight, ToolMode::Underline, ToolMode::Select}) {
+        view.setTool(tool);
+        QVERIFY(doc->addMarkup(0, MarkupKind::Highlight, doc->highlightSelection(0, QPointF(60, 92), QPointF(300, 92)), Qt::yellow));
+        click(elsewhere);
+        QVERIFY(!bar() || !bar()->isVisible());
+        click(marked);
+        QCOMPARE(doc->annotations(0).size(), 1);   // a click doesn't mark anything
+        QVERIFY(bar() && bar()->isVisible());
+        QVERIFY(view.viewport()->rect().contains(bar()->geometry()));
+        QVERIFY(!bar()->geometry().contains(view.pageToView(0, marked).toPoint()));
+        click(elsewhere);
+        QVERIFY(!bar()->isVisible());
+
+        click(marked);
+        QTest::keyClick(&view, Qt::Key_Escape);
+        QVERIFY(!bar()->isVisible());
+
+        click(marked);
+        auto* green = bar()->findChildren<QToolButton*>().at(1);
+        green->click();
+        QVERIFY(bar()->isVisible() && green->isChecked());
+        QCOMPARE(doc->annotations(0)[0].color.name(), QStringLiteral("#a5e65a"));
+        const QPoint at = bar()->pos();
+        view.verticalScrollBar()->setValue(view.verticalScrollBar()->value() + 10);
+        QCOMPARE(at.y() - bar()->y(), 10);   // stays with the text
+        view.verticalScrollBar()->setValue(view.verticalScrollBar()->value() - 10);
+
+        bar()->findChild<QToolButton*>(QStringLiteral("removeMarkup"))->click();
+        QVERIFY(doc->annotations(0).isEmpty());
+        QVERIFY(!bar()->isVisible());
+        doc->undo();
+        QCOMPARE(doc->annotations(0).size(), 1);
+        click(marked);
+        QTest::keyClick(&view, Qt::Key_Delete);
+        QVERIFY(doc->annotations(0).isEmpty());
+
+        // A double click on a highlight doesn't put a second one on top.
+        doc->undo();
+        QTest::qWait(QApplication::doubleClickInterval() + 50);
+        if (toolMarksText(tool)) {
+            click(marked);
+            sendMouse(view, QEvent::MouseButtonDblClick, view.pageToView(0, marked), Qt::LeftButton, Qt::LeftButton);
+            sendMouse(view, QEvent::MouseButtonRelease, view.pageToView(0, marked), Qt::LeftButton, Qt::NoButton);
+            QCOMPARE(doc->annotations(0).size(), 1);
+        }
+        view.annotations()->clearSelection();
+        QVERIFY(doc->deleteAnnot(0, 0));
+    }
+}
+
+void WaddleTests::selectedTextCanBeMarkedFromTheMenu()
+{
+    auto doc = openDoc(makePdf(QStringLiteral("menumark.pdf"), 1));
+    DocumentView view(doc);
+    view.resize(900, 700);
+    view.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&view));
+    view.setTool(ToolMode::Select);
+    // Right-clicks the text and chooses `item`. Returns what the menu offered.
+    const auto choose = [&](const QString& item) {
+        QStringList offered;
+        QTimer::singleShot(0, &view, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            QAction* chosen = nullptr;
+            for (QAction* a : menu->actions()) {
+                offered += a->text();
+                if (a->text() == item) chosen = a;
+            }
+            if (chosen) chosen->trigger();
+            menu->close();
+        });
+        const QPointF pos = view.pageToView(0, QPointF(100, 92));
+        sendMouse(view, QEvent::MouseButtonPress, pos, Qt::RightButton, Qt::RightButton);
+        QContextMenuEvent open(QContextMenuEvent::Mouse, pos.toPoint(), view.viewport()->mapToGlobal(pos.toPoint()));
+        QApplication::sendEvent(view.viewport(), &open);
+        sendMouse(view, QEvent::MouseButtonRelease, pos, Qt::RightButton, Qt::NoButton);
+        return offered;
+    };
+    const auto select = [&] {
+        const QPointF from = view.pageToView(0, QPointF(58, 92)), to = view.pageToView(0, QPointF(400, 92));
+        sendMouse(view, QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(view, QEvent::MouseMove, to, Qt::NoButton, Qt::LeftButton);
+        sendMouse(view, QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+    };
+    QVERIFY(!choose({}).contains(QStringLiteral("Highlight")));   // nothing is selected
+    const QVector<std::tuple<QString, int, ToolMode>> items{
+        {QStringLiteral("Highlight"), PDF_ANNOT_HIGHLIGHT, ToolMode::Highlight},
+        {QStringLiteral("Underline"), PDF_ANNOT_UNDERLINE, ToolMode::Underline},
+        {QStringLiteral("Strike Out"), PDF_ANNOT_STRIKE_OUT, ToolMode::StrikeOut}};
+    for (const auto& [item, type, tool] : items) {
+        select();
+        QVERIFY(choose({}).contains(item));
+        QVERIFY(doc->annotations(0).isEmpty());   // closing the menu changes nothing
+        QVERIFY(choose(item).contains(QStringLiteral("Copy")));
+        const auto annots = doc->annotations(0, true);
+        QCOMPARE(annots.size(), 1);
+        QCOMPARE(annots[0].type, type);
+        QCOMPARE(annots[0].quoted, QStringLiteral("Hello Waddle page 1"));
+        QCOMPARE(annots[0].color.name(), ToolOptions::instance().color(tool).name());
+        const QStringList after = choose({});
+        QVERIFY(!after.contains(item));   // the selection is gone, and the mark can be removed
+        QVERIFY(after.contains(AnnotationController::removeText(type)));
+        view.annotations()->clearSelection();
+        doc->undo();
+        QVERIFY(doc->annotations(0).isEmpty());
+    }
+
+    // Read-only formats offer Copy, but never markup actions.
+    const QString htmlPath = m_dir.filePath(QStringLiteral("readonly.html"));
+    {
+        QFile f(htmlPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("<html><body><p>Hello read only page</p></body></html>");
+    }
+    auto roDoc = openDoc(htmlPath);
+    QVERIFY(!roDoc->isPdf());
+    DocumentView roView(roDoc);
+    roView.resize(900, 700);
+    roView.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&roView));
+    roView.selectAll();
+    QStringList roOffered;
+    QTimer::singleShot(0, &roView, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu) return;
+        for (QAction* a : menu->actions()) roOffered += a->text();
+        menu->close();
+    });
+    const QPoint roPos(100, 100);
+    QContextMenuEvent roOpen(QContextMenuEvent::Mouse, roPos, roView.viewport()->mapToGlobal(roPos));
+    QApplication::sendEvent(roView.viewport(), &roOpen);
+    QVERIFY(roOffered.contains(QStringLiteral("Copy")));
+    QVERIFY(!roOffered.contains(QStringLiteral("Highlight")));
+    QVERIFY(!roOffered.contains(QStringLiteral("Underline")));
+    QVERIFY(!roOffered.contains(QStringLiteral("Strike Out")));
 }
 
 void WaddleTests::tripleClickMarksTheLineOnce()
@@ -4284,6 +4710,96 @@ void WaddleTests::headerFitsHalfScreenWhenThemed()
     w.resize(1350, 800);
     QCoreApplication::processEvents();
     verifyWideToolRow();
+}
+
+void WaddleTests::markupBarFollowsOmarchyThemeAndFitsNarrowWindow()
+{
+    ScopedTestTheme scoped(12);
+    MainWindow w;
+    w.resize(590, 660);
+    w.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&w));
+    QVERIFY(w.openFile(makePdf(QStringLiteral("markupbar-omarchy.pdf"), 1)));
+    QCoreApplication::processEvents();
+    QCOMPARE(w.width(), 590);
+
+    auto* tab = w.findChild<DocumentTab*>();
+    auto* view = w.findChild<DocumentView*>();
+    QVERIFY(tab && view);
+    Document* doc = view->document();
+    const auto quads = doc->highlightSelection(0, QPointF(60, 92), QPointF(300, 92));
+    QVERIFY(doc->addMarkup(0, MarkupKind::StrikeOut, quads, ToolOptions::instance().color(ToolMode::StrikeOut)));
+
+    const auto click = [&](QPointF pt) {
+        const QPointF pos = view->pageToView(0, pt);
+        sendMouse(*view, QEvent::MouseButtonPress, pos, Qt::LeftButton, Qt::LeftButton);
+        sendMouse(*view, QEvent::MouseButtonRelease, pos, Qt::LeftButton, Qt::NoButton);
+    };
+    const QPointF centerPt(150, 92);
+    // Even with the sidebar open in a 590 px window, MarkupBar compacts cleanly inside the viewport.
+    click(centerPt);
+    auto* bar = view->viewport()->findChild<MarkupBar*>();
+    QVERIFY(bar && bar->isVisible());
+    auto* removeBtn = bar->findChild<QToolButton*>(QStringLiteral("removeMarkup"));
+    QVERIFY(removeBtn);
+    QCOMPARE(removeBtn->text(), QStringLiteral("Remove Strike-out"));
+    QVERIFY2(view->viewport()->rect().contains(bar->geometry()),
+             qPrintable(QStringLiteral("12px sidebar-open bar=%1 viewport=%2")
+                            .arg(QDebug::toString(bar->geometry()), QDebug::toString(view->viewport()->rect()))));
+    QVERIFY(!bar->geometry().contains(view->pageToView(0, centerPt).toPoint()));
+
+    // With the sidebar closed in a 590 px window, MarkupBar shows the full text label at base-size = 12.
+    tab->setSidebarVisible(false);
+    QCoreApplication::processEvents();
+    QCOMPARE(removeBtn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+    // Uses omarchyIcon("trash"), rendering non-empty theme-colored pixels.
+    QVERIFY(!removeBtn->icon().isNull());
+    const QImage trashImg = removeBtn->icon().pixmap(QSize(24, 24)).toImage();
+    QVERIFY(countPixels(trashImg, [](QColor c) { return c.alpha() > 0; }) > 20);
+    QCOMPARE(removeBtn->iconSize(), QSize(16, 16));
+    const QList<QToolButton*> buttons = bar->findChildren<QToolButton*>();
+    QCOMPARE(buttons.size(), 7);   // 6 color swatches + remove
+    for (int i = 0; i < 6; ++i) QCOMPARE(buttons[i]->iconSize(), QSize(16, 16));
+    const int heightAt12 = bar->height();
+    QVERIFY2(view->viewport()->rect().contains(bar->geometry()),
+             qPrintable(QStringLiteral("12px bar=%1 viewport=%2")
+                            .arg(QDebug::toString(bar->geometry()), QDebug::toString(view->viewport()->rect()))));
+    QVERIFY(!bar->geometry().contains(view->pageToView(0, centerPt).toPoint()));
+
+    // Live switch to base-size = 18 (1.5x): MarkupBar rescales icons and geometry and stays inside 590 px viewport.
+    scoped.writeBaseSize(18);
+    QTRY_COMPARE(look().textScale, 1.5);
+    w.resize(590, 660);
+    QCoreApplication::processEvents();
+    QCOMPARE(w.width(), 590);
+    QCOMPARE(removeBtn->iconSize(), QSize(24, 24));
+    for (int i = 0; i < 6; ++i) QCOMPARE(buttons[i]->iconSize(), QSize(24, 24));
+    QVERIFY2(bar->height() > heightAt12, qPrintable(QStringLiteral("%1 <= %2").arg(bar->height()).arg(heightAt12)));
+    QVERIFY2(view->viewport()->rect().contains(bar->geometry()),
+             qPrintable(QStringLiteral("18px bar=%1 viewport=%2")
+                            .arg(QDebug::toString(bar->geometry()), QDebug::toString(view->viewport()->rect()))));
+    QVERIFY(!bar->geometry().contains(view->pageToView(0, centerPt).toPoint()));
+
+    // Clicking near the left and right ends of a wide line clamps cleanly inside the viewport with look().px(4) pad.
+    const auto wideQuads = doc->highlightSelection(0, QPointF(50, 156), QPointF(540, 156));
+    QVERIFY(!wideQuads.isEmpty());
+    QVERIFY(doc->addMarkup(0, MarkupKind::StrikeOut, wideQuads, ToolOptions::instance().color(ToolMode::StrikeOut)));
+    const QRectF wideRect = wideQuads.first().bounds();
+    const int pad = look().px(4);
+    const QRect padded = view->viewport()->rect().adjusted(pad, pad, -pad, -pad);
+    for (QPointF edgePt : {QPointF(wideRect.left() + 4, wideRect.center().y()),
+                           QPointF(wideRect.right() - 4, wideRect.center().y())}) {
+        view->annotations()->clearSelection();
+        click(edgePt);
+        QVERIFY(bar->isVisible());
+        QVERIFY2(padded.contains(bar->geometry()),
+                 qPrintable(QStringLiteral("bar=%1 padded=%2")
+                                .arg(QDebug::toString(bar->geometry()), QDebug::toString(padded))));
+        QVERIFY(!bar->geometry().contains(view->pageToView(0, edgePt).toPoint()));
+    }
+
+    QTest::keyClick(view, Qt::Key_Escape);
+    QVERIFY(!bar->isVisible());
 }
 
 void WaddleTests::sidebarScalesLiveAndKeepsAllTabsVisible()

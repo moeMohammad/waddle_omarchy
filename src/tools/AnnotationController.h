@@ -10,6 +10,7 @@
 #include <memory>
 
 class DocumentView;
+class MarkupBar;
 class QPainter;
 class QTextEdit;
 
@@ -21,7 +22,11 @@ public:
     AnnotationController(std::shared_ptr<Document> doc, DocumentView* view);
 
     // Text markup
-    bool addMarkup(ToolMode tool, int page, const QVector<QuadF>& quads, bool replaceLast = false);   // true if added
+    bool addMarkup(ToolMode tool, const QVector<PageQuads>& parts, bool replaceLast = false);   // true if added
+    // What addMarkup() would give, while the user is still selecting the text.
+    void paintMarkup(QPainter& p, ToolMode tool, int page, const QVector<QuadF>& quads) const;
+    bool isMarkup(int page, int index) const;
+    void openMarkup(int page, int index, QPointF pt);   // selects it and shows a bar to change or remove it there
 
     // Sticky notes
     void createNote(int page, QPointF pt);
@@ -33,6 +38,8 @@ public:
     void commitTextBox();
     void cancelTextBox();
     bool isEditingTextBox() const { return !m_editor.isNull(); }
+    static QString removeText(int type);   // what to call deleting an annotation of this type
+    void positionEditor();                 // after the page moved in the view: the editor or the markup bar
 
     // Pen
     void beginStroke(int page, QPointF pt, double pressure);
@@ -88,12 +95,13 @@ private:
         Qt::PenCapStyle cap = Qt::RoundCap;
     };
 
-    void positionEditor();
+    void positionMarkupBar();
     bool editTextDialog(const QString& title, QString* text, bool* deleteRequested);
     double strokeWidth() const;
     void updateLine();
     QRect viewBounds(const QRectF& points, double width) const;
     QColor shownColor(const QColor& c) const;
+    Recent markupLook(ToolMode tool, int page, const QuadF& quad) const;
     void paintMark(QPainter& p, const Recent& mark) const;
 
     std::shared_ptr<Document> m_doc;
@@ -119,4 +127,7 @@ private:
     AnnotInfo m_selInfo;
     bool m_moving = false;
     QPointF m_moveStart, m_moveDelta;
+    MarkupBar* m_markupBar = nullptr;   // made when first needed
+    QPointF m_markupPos;                // where it was clicked, on m_selPage
+    bool m_positioningBar = false;
 };

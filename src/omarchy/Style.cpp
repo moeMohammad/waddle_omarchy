@@ -247,6 +247,11 @@ QProgressBar::chunk { background: @accent; border-radius: @r; }
 #searchBar { border: none; border-bottom: 1px solid @line; }
 #toast { background: @tip; color: @bright; border: 1px solid @line; border-radius: @r; padding: {7}px {11}px; }
 #card { background: @bg; border: 1px solid @line; border-radius: @R; }
+#markupBar { background: @bg; border: 1px solid @line; border-radius: @R; }
+#markupBar QToolButton { border: 1px solid transparent; border-radius: @r; padding: {4}px; }
+#markupBar QToolButton:hover { background: @hover; }
+#markupBar QToolButton:checked { background: @accentFill; border-color: @accent; }
+#markupBar #removeMarkup { padding: {4}px {8}px; }
 #heading { color: @bright; font-size: {16}px; font-weight: 600; }
 #section { color: @dim; font-size: {11}px; letter-spacing: 1.3px; }
 #key { color: @accent; background: @fill; border: 1px solid @edge; border-radius: @r; font-size: {12}px; padding: 1px {7}px; }
